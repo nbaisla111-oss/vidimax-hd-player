@@ -92,6 +92,51 @@ jobs:
           fi
           echo "✅ Verified: AAB is signed with Release Upload Keystore!"
 
+      - name: 🔍 Audit Merged AndroidManifest.xml (AD_ID & Foreground Services)
+        run: |
+          MERGED_MANIFEST=$(find flutter_vidimax_player/build -path "*merged_manifest*release*AndroidManifest.xml" | head -n 1)
+          if [ -z "$MERGED_MANIFEST" ] || [ ! -f "$MERGED_MANIFEST" ]; then
+            echo "::error::Merged release AndroidManifest.xml not found!"
+            find flutter_vidimax_player/build -name "AndroidManifest.xml" || true
+            exit 1
+          fi
+          echo "Found merged manifest: $MERGED_MANIFEST"
+          echo "=== ALL <uses-permission> IN MERGED MANIFEST ==="
+          grep -E "<uses-permission" "$MERGED_MANIFEST" || true
+          echo "=== MERGED MANIFEST AUDIT ==="
+          python3 - "$MERGED_MANIFEST" << 'PY'
+          import xml.etree.ElementTree as ET, sys
+          manifest_path = sys.argv[1]
+          tree = ET.parse(manifest_path)
+          root = tree.getroot()
+          android_ns = "{http://schemas.android.com/apk/res/android}"
+          perms = [el.attrib.get(android_ns + "name") for el in root.findall("uses-permission")]
+          perms23 = [el.attrib.get(android_ns + "name") for el in root.findall("uses-permission-sdk-23")]
+          all_perms = [p for p in perms + perms23 if p]
+          print("PERMISSIONS:", perms)
+          if perms23:
+              print("PERMISSIONS_SDK23:", perms23)
+          has_ad_id = "com.google.android.gms.permission.AD_ID" in all_perms
+          print("HAS_AD_ID:", has_ad_id)
+          fg_perms = [p for p in all_perms if "FOREGROUND_SERVICE" in p]
+          print("FOREGROUND_SERVICE_PERMS:", fg_perms)
+          app = root.find("application")
+          services = []
+          for svc in (app.findall("service") if app is not None else []):
+              services.append({
+                  "name": svc.attrib.get(android_ns + "name"),
+                  "foregroundServiceType": svc.attrib.get(android_ns + "foregroundServiceType"),
+                  "exported": svc.attrib.get(android_ns + "exported"),
+              })
+          print("SERVICES:", services)
+          if not has_ad_id:
+              print("::error::com.google.android.gms.permission.AD_ID missing from merged manifest!")
+              sys.exit(1)
+          unexpected_fg = [p for p in fg_perms if p not in ("android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK")]
+          if unexpected_fg:
+              print("::warning::Unexpected FOREGROUND_SERVICE permissions found:", unexpected_fg)
+          PY
+
       - name: 🧹 Clean Up Keystore Files
         if: always()
         run: |
