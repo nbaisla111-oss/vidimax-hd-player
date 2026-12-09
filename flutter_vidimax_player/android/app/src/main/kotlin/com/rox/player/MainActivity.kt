@@ -1,8 +1,11 @@
 package com.rox.player
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RecoverableSecurityException
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
 import android.content.ContentUris
@@ -51,14 +54,24 @@ class MainActivity : FlutterActivity() {
         private const val CONTROL_PREV = "prev"
         private const val CONTROL_TOGGLE = "toggle"
         private const val CONTROL_NEXT = "next"
+        private const val REQUEST_CODE_MEDIA_DELETE = 9401
+        private const val REQUEST_CODE_RECOVERABLE_DELETE = 9402
     }
 
     private var methodChannel: MethodChannel? = null
+    private var audioEngine: RoxAudioEngine? = null
     private var isPlayerActive = false
     private var isVideoPlaying = false
     private var lastAspectWidth = 16
     private var lastAspectHeight = 9
     private val mediaWorker = Executors.newCachedThreadPool()
+
+    private var pendingDeleteResult: MethodChannel.Result? = null
+    private var pendingDeleteAlreadyDeleted = ArrayList<String>()
+    private var pendingDeleteCandidatePaths = ArrayList<String>()
+    private var pendingDeleteFailedPaths = ArrayList<String>()
+    private var pendingRecoverableQueue = ArrayList<Pair<Uri, String>>()
+    private var pendingRecoverableCursor = 0
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -124,6 +137,11 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        audioEngine = RoxAudioEngine(applicationContext) { method, args ->
+            runOnUiThread {
+                methodChannel?.invokeMethod(method, args)
+            }
+        }
         MediaPlaybackService.actionListener = { event ->
             runOnUiThread {
                 methodChannel?.invokeMethod("onMediaAction", event)
@@ -196,6 +214,11 @@ class MainActivity : FlutterActivity() {
         }
         try {
             unregisterReceiver(mediaActionReceiver)
+        } catch (_: Exception) {
+        }
+        try {
+            audioEngine?.destroy()
+            audioEngine = null
         } catch (_: Exception) {
         }
         try {
@@ -303,6 +326,80 @@ class MainActivity : FlutterActivity() {
                         val tracks = queryAllDeviceAudioTracks()
                         runOnUiThread { result.success(tracks) }
                     }
+                }
+                "querySpecialAudioCategories" -> {
+                    mediaWorker.execute {
+                        val categories = querySpecialAudioCategoriesMap()
+                        runOnUiThread { result.success(categories) }
+                    }
+                }
+                "deleteMediaFiles" -> {
+                    val paths = call.argument<List<String>>("paths") ?: emptyList()
+                    val mediaType = call.argument<String>("mediaType") ?: "auto"
+                    if (paths.isEmpty()) {
+                        result.success(
+                            mapOf(
+                                "success" to true,
+                                "deletedPaths" to emptyList<String>(),
+                                "failedPaths" to emptyList<String>(),
+                                "cancelled" to false
+                            )
+                        )
+                        return@setMethodCallHandler
+                    }
+                    handleDeleteMediaFiles(paths, mediaType, result)
+                }
+                "audioEnginePlay" -> {
+                    val path = call.argument<String>("path") ?: ""
+                    if (path.isBlank()) {
+                        result.success(false)
+                    } else {
+                        result.success(audioEngine?.play(path) ?: false)
+                    }
+                }
+                "audioEnginePause" -> {
+                    result.success(audioEngine?.pause() ?: false)
+                }
+                "audioEngineResume" -> {
+                    result.success(audioEngine?.resume() ?: false)
+                }
+                "audioEngineStop" -> {
+                    result.success(audioEngine?.stop() ?: false)
+                }
+                "audioEngineSeek" -> {
+                    val posMs = (call.argument<Number>("positionMs"))?.toLong() ?: 0L
+                    result.success(audioEngine?.seekTo(posMs) ?: false)
+                }
+                "getEqualizerInfo" -> {
+                    result.success(audioEngine?.getEqualizerInfo() ?: mapOf("supported" to false))
+                }
+                "setEqualizerEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    result.success(audioEngine?.setEqualizerEnabled(enabled) ?: mapOf("supported" to false))
+                }
+                "setEqualizerBandLevel" -> {
+                    val bandIndex = call.argument<Int>("bandIndex") ?: 0
+                    val levelMb = call.argument<Int>("levelMb") ?: 0
+                    result.success(audioEngine?.setBandLevel(bandIndex, levelMb) ?: mapOf("supported" to false))
+                }
+                "applyEqualizerPreset" -> {
+                    val preset = call.argument<String>("preset") ?: "Normal"
+                    result.success(audioEngine?.applyPreset(preset) ?: mapOf("supported" to false))
+                }
+                "setBassBoostStrength" -> {
+                    val strength = call.argument<Int>("strength") ?: 0
+                    result.success(audioEngine?.setBassBoostStrength(strength) ?: mapOf("supported" to false))
+                }
+                "setLoudnessGain" -> {
+                    val gainMb = call.argument<Int>("gainMb") ?: 0
+                    result.success(audioEngine?.setLoudnessGain(gainMb) ?: mapOf("supported" to false))
+                }
+                "setVirtualizerStrength" -> {
+                    val strength = call.argument<Int>("strength") ?: 0
+                    result.success(audioEngine?.setVirtualizerStrength(strength) ?: mapOf("supported" to false))
+                }
+                "resetEqualizer" -> {
+                    result.success(audioEngine?.resetEqualizer() ?: mapOf("supported" to false))
                 }
                 "saveMediaToGallery" -> {
                     val sourcePath = call.argument<String>("sourcePath")
@@ -1242,10 +1339,17 @@ class MainActivity : FlutterActivity() {
                         continue
                     }
 
-                    // 2. WhatsApp Audio, WhatsApp Voice Notes, Business/GBWhatsApp & Call Recordings
+                    // 2. WhatsApp Audio, WhatsApp Voice Notes, Business/GBWhatsApp & Voice/Call Recordings
+                    // (Shown cleanly under dedicated top categories in Music section instead of All Music)
                     if (lowerPath.contains("/whatsapp") ||
                         lowerPath.contains("com.whatsapp") ||
                         whatsappAudioNameRegex.matches(lowerName) ||
+                        lowerPath.contains("/recordings") ||
+                        lowerPath.contains("/soundrecorder") ||
+                        lowerPath.contains("/sound_recorder") ||
+                        lowerPath.contains("/voicerecorder") ||
+                        lowerPath.contains("/voice_recorder") ||
+                        lowerPath.contains("/audiorecorder") ||
                         lowerPath.contains("/callrecordings") ||
                         lowerPath.contains("/call recordings") ||
                         lowerPath.contains("/call_rec") ||
@@ -1358,5 +1462,721 @@ class MainActivity : FlutterActivity() {
         }
 
         return tracks
+    }
+
+    private fun querySpecialAudioCategoriesMap(): Map<String, List<Map<String, Any>>> {
+        val whatsappVoice = ArrayList<Map<String, Any>>()
+        val whatsappAudio = ArrayList<Map<String, Any>>()
+        val recordings = ArrayList<Map<String, Any>>()
+
+        val hasAudioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED ||
+                Environment.isExternalStorageManager()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED ||
+                Environment.isExternalStorageManager()
+        } else {
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+
+        if (!hasAudioPerm) {
+            return mapOf(
+                "whatsappVoice" to whatsappVoice,
+                "whatsappAudio" to whatsappAudio,
+                "recordings" to recordings
+            )
+        }
+
+        val audioExts = setOf(
+            "mp3", "m4a", "wav", "aac", "flac", "ogg", "opus", "amr", "3ga", "3gp", "awb", "wma"
+        )
+        val seenVoicePaths = HashSet<String>()
+        val seenVoiceSigs = HashSet<String>()
+        val seenWaAudioPaths = HashSet<String>()
+        val seenWaAudioSigs = HashSet<String>()
+        val seenRecPaths = HashSet<String>()
+        val seenRecSigs = HashSet<String>()
+
+        fun extractAudioEntry(
+            file: File,
+            fallbackArtist: String,
+            fallbackAlbum: String,
+            isVoiceNote: Boolean
+        ): Map<String, Any>? {
+            val fileName = file.name
+            val lowerName = fileName.lowercase(Locale.ROOT)
+            if (lowerName.startsWith(".") || lowerName.startsWith(".trashed-")) return null
+            val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            if (!audioExts.contains(ext)) return null
+
+            val sizeBytes = try {
+                file.length()
+            } catch (_: Exception) {
+                0L
+            }
+            if (sizeBytes < 1024L) return null
+
+            var durMs = 0L
+            var artist = ""
+            var album = ""
+            var title = ""
+
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull() ?: 0L
+                if (!isVoiceNote) {
+                    artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: ""
+                    album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM) ?: ""
+                    title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: ""
+                }
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {
+                }
+            }
+
+            if (artist.isBlank() || artist == "<unknown>") artist = fallbackArtist
+            if (album.isBlank() || album == "<unknown>") album = fallbackAlbum
+            val parentFolder = file.parentFile?.name?.takeIf { it.isNotBlank() } ?: fallbackAlbum
+            if (title.isBlank()) {
+                title = fileName.substringBeforeLast('.').replace(Regex("[_-]"), " ").trim()
+                    .ifBlank { fileName }
+            }
+
+            val tsMs = try {
+                file.lastModified()
+            } catch (_: Exception) {
+                System.currentTimeMillis()
+            }
+
+            return mapOf(
+                "path" to file.absolutePath,
+                "title" to title.trim(),
+                "artist" to artist.trim(),
+                "album" to album.trim(),
+                "folder" to parentFolder,
+                "durationMs" to durMs.coerceAtLeast(0L),
+                "size" to sizeBytes,
+                "dateAddedMs" to tsMs
+            )
+        }
+
+        fun scanDirectoryRecursively(
+            rootDir: File,
+            maxDepth: Int,
+            seenPaths: MutableSet<String>,
+            seenSigs: MutableSet<String>,
+            outList: MutableList<Map<String, Any>>,
+            fallbackArtist: String,
+            fallbackAlbum: String,
+            isVoiceNote: Boolean
+        ) {
+            if (!rootDir.exists() || !rootDir.isDirectory) return
+            val stack = ArrayDeque<Pair<File, Int>>()
+            stack.add(rootDir to 0)
+            while (stack.isNotEmpty()) {
+                val (dir, depth) = stack.removeFirst()
+                val children = try {
+                    dir.listFiles()
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+
+                for (child in children) {
+                    val childName = child.name
+                    val lowerChild = childName.lowercase(Locale.ROOT)
+                    if (lowerChild.startsWith(".")) continue
+                    if (child.isDirectory) {
+                        if (depth < maxDepth) {
+                            stack.add(child to (depth + 1))
+                        }
+                    } else if (child.isFile) {
+                        val canonical = normalizeMediaPathKey(child.absolutePath)
+                        if (!seenPaths.add(canonical)) continue
+                        val size = try {
+                            child.length()
+                        } catch (_: Exception) {
+                            0L
+                        }
+                        if (size < 1024L) continue
+                        val sig = "${lowerChild}_$size"
+                        if (!seenSigs.add(sig)) continue
+                        val entry = extractAudioEntry(child, fallbackArtist, fallbackAlbum, isVoiceNote)
+                        if (entry != null) {
+                            outList.add(entry)
+                        }
+                    }
+                }
+            }
+        }
+
+        val voiceNoteRoots = listOf(
+            "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes",
+            "/storage/emulated/0/WhatsApp/Media/WhatsApp Voice Notes",
+            "/storage/emulated/0/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Voice Notes",
+            "/storage/emulated/0/WhatsApp Business/Media/WhatsApp Voice Notes",
+            "/storage/emulated/0/Android/media/com.gbwhatsapp/GBWhatsApp/Media/WhatsApp Voice Notes",
+            "/storage/emulated/0/GBWhatsApp/Media/WhatsApp Voice Notes"
+        )
+        for (dirPath in voiceNoteRoots) {
+            scanDirectoryRecursively(
+                rootDir = File(dirPath),
+                maxDepth = 4,
+                seenPaths = seenVoicePaths,
+                seenSigs = seenVoiceSigs,
+                outList = whatsappVoice,
+                fallbackArtist = "WhatsApp Voice Note",
+                fallbackAlbum = "WhatsApp Voice",
+                isVoiceNote = true
+            )
+        }
+
+        val waAudioRoots = listOf(
+            "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Audio",
+            "/storage/emulated/0/WhatsApp/Media/WhatsApp Audio",
+            "/storage/emulated/0/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Audio",
+            "/storage/emulated/0/WhatsApp Business/Media/WhatsApp Audio",
+            "/storage/emulated/0/Android/media/com.gbwhatsapp/GBWhatsApp/Media/WhatsApp Audio",
+            "/storage/emulated/0/GBWhatsApp/Media/WhatsApp Audio"
+        )
+        for (dirPath in waAudioRoots) {
+            scanDirectoryRecursively(
+                rootDir = File(dirPath),
+                maxDepth = 4,
+                seenPaths = seenWaAudioPaths,
+                seenSigs = seenWaAudioSigs,
+                outList = whatsappAudio,
+                fallbackArtist = "WhatsApp Audio",
+                fallbackAlbum = "WhatsApp Audio",
+                isVoiceNote = false
+            )
+        }
+
+        val recordingRoots = listOf(
+            "/storage/emulated/0/Recordings",
+            "/storage/emulated/0/Music/Recordings",
+            "/storage/emulated/0/Sounds",
+            "/storage/emulated/0/SoundRecorder",
+            "/storage/emulated/0/VoiceRecorder",
+            "/storage/emulated/0/AudioRecorder",
+            "/storage/emulated/0/CallRecordings",
+            "/storage/emulated/0/Call Recordings",
+            "/storage/emulated/0/MIUI/sound_recorder",
+            "/storage/emulated/0/Recorder",
+            "/storage/emulated/0/PhoneRecord"
+        )
+        for (dirPath in recordingRoots) {
+            scanDirectoryRecursively(
+                rootDir = File(dirPath),
+                maxDepth = 4,
+                seenPaths = seenRecPaths,
+                seenSigs = seenRecSigs,
+                outList = recordings,
+                fallbackArtist = "Voice Recording",
+                fallbackAlbum = "Recordings",
+                isVoiceNote = false
+            )
+        }
+
+        // Also query MediaStore for WhatsApp PTT/AUD or Voice/Call Recordings stored in non-standard OEM folders
+        try {
+            @Suppress("DEPRECATION")
+            val projection = arrayOf(
+                MediaStore.Audio.Media.DATA,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.TITLE,
+                MediaStore.Audio.Media.ARTIST,
+                MediaStore.Audio.Media.ALBUM,
+                MediaStore.Audio.Media.DURATION,
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.DATE_MODIFIED,
+                MediaStore.Audio.Media.DATE_ADDED
+            )
+            contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                val titleIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                val artistIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                val albumIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+                val durIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                val modIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+                val addIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+
+                while (cursor.moveToNext()) {
+                    val filePath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
+                    if (filePath.isNullOrBlank()) continue
+                    val fileObj = File(filePath)
+                    if (!fileObj.exists()) continue
+
+                    val fileName = (if (nameIdx >= 0) cursor.getString(nameIdx) else null)
+                        ?.takeIf { it.isNotBlank() } ?: fileObj.name
+                    val lowerName = fileName.lowercase(Locale.ROOT)
+                    if (lowerName.startsWith(".") || lowerName.startsWith(".trashed-")) continue
+                    val canonical = normalizeMediaPathKey(filePath)
+                    val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    if (!audioExts.contains(ext)) continue
+
+                    val sizeBytes = (if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L)
+                        .let { if (it > 0L) it else fileObj.length() }
+                    if (sizeBytes < 1024L) continue
+                    val sig = "${lowerName}_$sizeBytes"
+
+                    val isWaVoice = canonical.contains("whatsapp voice notes") ||
+                        lowerName.startsWith("ptt-")
+                    val isWaAudio = !isWaVoice && (
+                        canonical.contains("whatsapp audio") ||
+                            canonical.contains("/whatsapp") ||
+                            canonical.contains("com.whatsapp") ||
+                            whatsappAudioNameRegex.matches(lowerName)
+                        )
+                    val isRecording = !isWaVoice && !isWaAudio && (
+                        canonical.contains("/recordings") ||
+                            canonical.contains("/soundrecorder") ||
+                            canonical.contains("/sound_recorder") ||
+                            canonical.contains("/voicerecorder") ||
+                            canonical.contains("/voice_recorder") ||
+                            canonical.contains("/audiorecorder") ||
+                            canonical.contains("/callrecordings") ||
+                            canonical.contains("/call recordings") ||
+                            canonical.contains("/call_rec") ||
+                            canonical.contains("/callrecord") ||
+                            canonical.contains("/voicemail") ||
+                            canonical.contains("/phonerecord")
+                        )
+
+                    if (!isWaVoice && !isWaAudio && !isRecording) continue
+
+                    val parentFolder = fileObj.parentFile?.name?.takeIf { it.isNotBlank() } ?: "Audio"
+                    var durMs = if (durIdx >= 0) cursor.getLong(durIdx) else 0L
+                    var artist = if (artistIdx >= 0) (cursor.getString(artistIdx) ?: "") else ""
+                    var album = if (albumIdx >= 0) (cursor.getString(albumIdx) ?: "") else ""
+                    var title = if (titleIdx >= 0) (cursor.getString(titleIdx) ?: "") else ""
+
+                    if (durMs <= 0L) {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(filePath)
+                            durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                ?.toLongOrNull() ?: 0L
+                        } catch (_: Exception) {
+                        } finally {
+                            try {
+                                retriever.release()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+
+                    if (title.isBlank()) {
+                        title = fileName.substringBeforeLast('.').replace(Regex("[_-]"), " ").trim()
+                            .ifBlank { fileName }
+                    }
+                    if (artist.isBlank() || artist == "<unknown>") {
+                        artist = when {
+                            isWaVoice -> "WhatsApp Voice Note"
+                            isWaAudio -> "WhatsApp Audio"
+                            else -> "Voice Recording"
+                        }
+                    }
+                    if (album.isBlank() || album == "<unknown>") {
+                        album = parentFolder
+                    }
+
+                    val dateMod = if (modIdx >= 0) cursor.getLong(modIdx) else 0L
+                    val dateAdd = if (addIdx >= 0) cursor.getLong(addIdx) else 0L
+                    val tsMs = when {
+                        dateMod > 0L -> dateMod * 1000L
+                        dateAdd > 0L -> dateAdd * 1000L
+                        else -> fileObj.lastModified()
+                    }
+
+                    val map = mapOf(
+                        "path" to filePath,
+                        "title" to title.trim(),
+                        "artist" to artist.trim(),
+                        "album" to album.trim(),
+                        "folder" to parentFolder,
+                        "durationMs" to durMs.coerceAtLeast(0L),
+                        "size" to sizeBytes,
+                        "dateAddedMs" to tsMs
+                    )
+
+                    when {
+                        isWaVoice -> if (seenVoicePaths.add(canonical) && seenVoiceSigs.add(sig)) {
+                            whatsappVoice.add(map)
+                        }
+                        isWaAudio -> if (seenWaAudioPaths.add(canonical) && seenWaAudioSigs.add(sig)) {
+                            whatsappAudio.add(map)
+                        }
+                        isRecording -> if (seenRecPaths.add(canonical) && seenRecSigs.add(sig)) {
+                            recordings.add(map)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        val comparator = Comparator<Map<String, Any>> { a, b ->
+            val ta = (a["dateAddedMs"] as? Number)?.toLong() ?: 0L
+            val tb = (b["dateAddedMs"] as? Number)?.toLong() ?: 0L
+            tb.compareTo(ta)
+        }
+        whatsappVoice.sortWith(comparator)
+        whatsappAudio.sortWith(comparator)
+        recordings.sortWith(comparator)
+
+        return mapOf(
+            "whatsappVoice" to whatsappVoice,
+            "whatsappAudio" to whatsappAudio,
+            "recordings" to recordings
+        )
+    }
+
+    private fun findMediaStoreUri(path: String, mediaType: String): Uri? {
+        val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val collections = ArrayList<Uri>()
+        when (mediaType) {
+            "video" -> collections.add(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            "audio" -> collections.add(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+            "image" -> collections.add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+            else -> {
+                if (ext in setOf("mp4", "mkv", "webm", "avi", "mov", "flv", "3gp", "ts", "m4v")) {
+                    collections.add(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+                } else if (ext in setOf("jpg", "jpeg", "png", "webp", "gif", "heic")) {
+                    collections.add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                } else if (ext in setOf("mp3", "m4a", "wav", "aac", "flac", "ogg", "opus", "amr", "wma")) {
+                    collections.add(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+                }
+            }
+        }
+        collections.add(MediaStore.Files.getContentUri("external"))
+
+        val candidatePaths = linkedSetOf(path)
+        try {
+            candidatePaths.add(File(path).canonicalPath)
+        } catch (_: Exception) {
+        }
+
+        for (collection in collections.distinct()) {
+            for (candidate in candidatePaths) {
+                try {
+                    @Suppress("DEPRECATION")
+                    val projection = arrayOf(MediaStore.MediaColumns._ID)
+                    @Suppress("DEPRECATION")
+                    val selection = "${MediaStore.MediaColumns.DATA} = ?"
+                    contentResolver.query(
+                        collection,
+                        projection,
+                        selection,
+                        arrayOf(candidate),
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val id = cursor.getLong(0)
+                            return ContentUris.withAppendedId(collection, id)
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return null
+    }
+
+    private fun purgeMediaStoreRowAndScan(path: String, uri: Uri?) {
+        try {
+            if (uri != null) {
+                contentResolver.delete(uri, null, null)
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            @Suppress("DEPRECATION")
+            contentResolver.delete(
+                MediaStore.Files.getContentUri("external"),
+                "${MediaStore.MediaColumns.DATA} = ?",
+                arrayOf(path)
+            )
+        } catch (_: Exception) {
+        }
+        try {
+            MediaScannerConnection.scanFile(
+                applicationContext,
+                arrayOf(path),
+                null
+            ) { _, _ -> }
+        } catch (_: Exception) {
+        }
+    }
+
+    @SuppressLint("NewApi")
+    private fun handleDeleteMediaFiles(
+        paths: List<String>,
+        mediaType: String,
+        result: MethodChannel.Result
+    ) {
+        if (pendingDeleteResult != null) {
+            result.success(
+                mapOf(
+                    "success" to false,
+                    "deletedPaths" to emptyList<String>(),
+                    "failedPaths" to paths,
+                    "cancelled" to false,
+                    "error" to "Another delete request is already in progress"
+                )
+            )
+            return
+        }
+
+        val uniquePaths = paths.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        mediaWorker.execute {
+            val alreadyDeleted = ArrayList<String>()
+            val failedDirect = ArrayList<String>()
+            val pendingApi30Items = ArrayList<Pair<Uri, String>>()
+            val recoverableItems = ArrayList<Pair<Uri, String>>()
+
+            for (path in uniquePaths) {
+                val file = File(path)
+                if (!file.exists()) {
+                    purgeMediaStoreRowAndScan(path, findMediaStoreUri(path, mediaType))
+                    alreadyDeleted.add(path)
+                    continue
+                }
+
+                val mediaUri = findMediaStoreUri(path, mediaType)
+                val deletedByFile = try {
+                    file.delete() && !file.exists()
+                } catch (_: Exception) {
+                    false
+                }
+
+                if (deletedByFile) {
+                    purgeMediaStoreRowAndScan(path, mediaUri)
+                    alreadyDeleted.add(path)
+                    continue
+                }
+
+                if (mediaUri != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        pendingApi30Items.add(mediaUri to path)
+                    } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                        var deletedQ = false
+                        var needsRecoverable = false
+                        try {
+                            deletedQ = contentResolver.delete(mediaUri, null, null) > 0 || !file.exists()
+                        } catch (sec: SecurityException) {
+                            if (sec is RecoverableSecurityException) {
+                                needsRecoverable = true
+                                recoverableItems.add(mediaUri to path)
+                            }
+                        } catch (_: Exception) {
+                        }
+                        if (deletedQ) {
+                            purgeMediaStoreRowAndScan(path, null)
+                            alreadyDeleted.add(path)
+                        } else if (!needsRecoverable) {
+                            failedDirect.add(path)
+                        }
+                    } else {
+                        val deletedLegacy = try {
+                            contentResolver.delete(mediaUri, null, null) > 0 || !file.exists()
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (deletedLegacy) {
+                            purgeMediaStoreRowAndScan(path, null)
+                            alreadyDeleted.add(path)
+                        } else {
+                            failedDirect.add(path)
+                        }
+                    }
+                } else {
+                    failedDirect.add(path)
+                }
+            }
+
+            runOnUiThread {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && pendingApi30Items.isNotEmpty()) {
+                    try {
+                        pendingDeleteResult = result
+                        pendingDeleteAlreadyDeleted = ArrayList(alreadyDeleted)
+                        pendingDeleteFailedPaths = ArrayList(failedDirect)
+                        pendingDeleteCandidatePaths = ArrayList(pendingApi30Items.map { it.second })
+
+                        val uris = pendingApi30Items.map { it.first }
+                        val deleteIntent = MediaStore.createDeleteRequest(contentResolver, uris)
+                        startIntentSenderForResult(
+                            deleteIntent.intentSender,
+                            REQUEST_CODE_MEDIA_DELETE,
+                            null,
+                            0,
+                            0,
+                            0
+                        )
+                        return@runOnUiThread
+                    } catch (e: Exception) {
+                        pendingDeleteResult = null
+                        pendingDeleteAlreadyDeleted.clear()
+                        pendingDeleteCandidatePaths.clear()
+                        pendingDeleteFailedPaths.clear()
+                        failedDirect.addAll(pendingApi30Items.map { it.second })
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && recoverableItems.isNotEmpty()) {
+                    pendingDeleteResult = result
+                    pendingDeleteAlreadyDeleted = ArrayList(alreadyDeleted)
+                    pendingDeleteFailedPaths = ArrayList(failedDirect)
+                    pendingDeleteCandidatePaths = ArrayList()
+                    pendingRecoverableQueue = ArrayList(recoverableItems)
+                    pendingRecoverableCursor = 0
+                    launchNextRecoverableDelete()
+                    return@runOnUiThread
+                }
+
+                result.success(
+                    mapOf(
+                        "success" to failedDirect.isEmpty(),
+                        "deletedPaths" to alreadyDeleted,
+                        "failedPaths" to failedDirect,
+                        "cancelled" to false
+                    )
+                )
+            }
+        }
+    }
+
+    @SuppressLint("NewApi")
+    private fun launchNextRecoverableDelete() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            finalizePendingDelete(cancelled = false)
+            return
+        }
+        while (pendingRecoverableCursor < pendingRecoverableQueue.size) {
+            val (uri, path) = pendingRecoverableQueue[pendingRecoverableCursor]
+            try {
+                val deleted = contentResolver.delete(uri, null, null) > 0 || !File(path).exists()
+                if (deleted) {
+                    purgeMediaStoreRowAndScan(path, null)
+                    pendingDeleteAlreadyDeleted.add(path)
+                    pendingRecoverableCursor++
+                } else {
+                    pendingDeleteFailedPaths.add(path)
+                    pendingRecoverableCursor++
+                }
+            } catch (sec: SecurityException) {
+                if (sec is RecoverableSecurityException) {
+                    try {
+                        startIntentSenderForResult(
+                            sec.userAction.actionIntent.intentSender,
+                            REQUEST_CODE_RECOVERABLE_DELETE,
+                            null,
+                            0,
+                            0,
+                            0
+                        )
+                        return
+                    } catch (_: Exception) {
+                        pendingDeleteFailedPaths.add(path)
+                        pendingRecoverableCursor++
+                    }
+                } else {
+                    pendingDeleteFailedPaths.add(path)
+                    pendingRecoverableCursor++
+                }
+            } catch (_: Exception) {
+                pendingDeleteFailedPaths.add(path)
+                pendingRecoverableCursor++
+            }
+        }
+        finalizePendingDelete(cancelled = false)
+    }
+
+    private fun finalizePendingDelete(cancelled: Boolean) {
+        val res = pendingDeleteResult
+        val deleted = ArrayList(pendingDeleteAlreadyDeleted)
+        val failed = ArrayList(pendingDeleteFailedPaths)
+        pendingDeleteResult = null
+        pendingDeleteAlreadyDeleted.clear()
+        pendingDeleteCandidatePaths.clear()
+        pendingDeleteFailedPaths.clear()
+        pendingRecoverableQueue.clear()
+        pendingRecoverableCursor = 0
+
+        res?.success(
+            mapOf(
+                "success" to (!cancelled && failed.isEmpty()),
+                "deletedPaths" to deleted,
+                "failedPaths" to failed,
+                "cancelled" to cancelled
+            )
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_CODE_MEDIA_DELETE) {
+            val candidates = ArrayList(pendingDeleteCandidatePaths)
+            if (resultCode == Activity.RESULT_OK) {
+                mediaWorker.execute {
+                    for (path in candidates) {
+                        val file = File(path)
+                        if (file.exists()) {
+                            try {
+                                file.delete()
+                            } catch (_: Exception) {
+                            }
+                        }
+                        if (!file.exists()) {
+                            purgeMediaStoreRowAndScan(path, null)
+                            pendingDeleteAlreadyDeleted.add(path)
+                        } else {
+                            pendingDeleteFailedPaths.add(path)
+                        }
+                    }
+                    runOnUiThread { finalizePendingDelete(cancelled = false) }
+                }
+            } else {
+                pendingDeleteFailedPaths.addAll(candidates)
+                finalizePendingDelete(cancelled = true)
+            }
+        } else if (requestCode == REQUEST_CODE_RECOVERABLE_DELETE) {
+            if (pendingRecoverableCursor < pendingRecoverableQueue.size) {
+                val (uri, path) = pendingRecoverableQueue[pendingRecoverableCursor]
+                if (resultCode == Activity.RESULT_OK) {
+                    try {
+                        val deleted = contentResolver.delete(uri, null, null) > 0 || !File(path).exists()
+                        if (deleted) {
+                            purgeMediaStoreRowAndScan(path, null)
+                            pendingDeleteAlreadyDeleted.add(path)
+                        } else {
+                            pendingDeleteFailedPaths.add(path)
+                        }
+                    } catch (_: Exception) {
+                        pendingDeleteFailedPaths.add(path)
+                    }
+                    pendingRecoverableCursor++
+                    launchNextRecoverableDelete()
+                } else {
+                    for (i in pendingRecoverableCursor until pendingRecoverableQueue.size) {
+                        pendingDeleteFailedPaths.add(pendingRecoverableQueue[i].second)
+                    }
+                    finalizePendingDelete(cancelled = true)
+                }
+            } else {
+                finalizePendingDelete(cancelled = false)
+            }
+        }
     }
 }

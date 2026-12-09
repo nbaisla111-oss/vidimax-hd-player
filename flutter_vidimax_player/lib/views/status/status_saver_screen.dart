@@ -17,12 +17,124 @@ class StatusSaverScreen extends StatefulWidget {
 }
 
 class _StatusSaverScreenState extends State<StatusSaverScreen> {
+  bool _isSelectionMode = false;
+  final Set<String> _selectedPaths = {};
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Provider.of<ToolsController>(context, listen: false).loadStatuses();
     });
+  }
+
+  void _enterSelectionMode([StatusItemModel? initialStatus]) {
+    setState(() {
+      _isSelectionMode = true;
+      if (initialStatus != null) {
+        _selectedPaths.add(initialStatus.path);
+      }
+    });
+  }
+
+  void _exitSelectionMode() {
+    setState(() {
+      _isSelectionMode = false;
+      _selectedPaths.clear();
+    });
+  }
+
+  void _toggleSelection(StatusItemModel status) {
+    setState(() {
+      if (_selectedPaths.contains(status.path)) {
+        _selectedPaths.remove(status.path);
+        if (_selectedPaths.isEmpty) {
+          _isSelectionMode = false;
+        }
+      } else {
+        _selectedPaths.add(status.path);
+      }
+    });
+  }
+
+  void _toggleSelectAll(ToolsController toolsCtrl) {
+    final all = toolsCtrl.statuses;
+    if (all.isEmpty) return;
+    setState(() {
+      final allSelected = all.every((s) => _selectedPaths.contains(s.path));
+      if (allSelected) {
+        _selectedPaths.clear();
+      } else {
+        _selectedPaths.addAll(all.map((s) => s.path));
+      }
+    });
+  }
+
+  Future<void> _confirmAndDeleteStatuses(
+    ToolsController toolsCtrl,
+    List<StatusItemModel> targets,
+  ) async {
+    if (targets.isEmpty) return;
+    final count = targets.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(count == 1 ? 'Delete Media?' : 'Delete $count Items?'),
+        content: Text(
+          count == 1
+              ? 'Permanently delete this ${targets.first.mediaType == StatusMediaType.video ? "video" : "photo"} from device storage?'
+              : 'Permanently delete $count selected media files from device storage? This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final result = await toolsCtrl.deleteStatuses(targets);
+    final deletedPaths = (result['deletedPaths'] as List<dynamic>?) ?? const [];
+    final cancelled = result['cancelled'] as bool? ?? false;
+
+    if (!mounted) return;
+    setState(() {
+      _selectedPaths.removeWhere((p) => deletedPaths.contains(p));
+      if (_selectedPaths.isEmpty) {
+        _isSelectionMode = false;
+      }
+    });
+
+    if (deletedPaths.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            deletedPaths.length == 1
+                ? 'Deleted successfully'
+                : '${deletedPaths.length} items deleted',
+          ),
+        ),
+      );
+    } else if (cancelled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Deletion cancelled')),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to delete selected item(s). Check All Files permission.')),
+      );
+    }
   }
 
   void _playStatusVideo(StatusItemModel status) {
@@ -51,57 +163,98 @@ class _StatusSaverScreenState extends State<StatusSaverScreen> {
   Widget build(BuildContext context) {
     final toolsCtrl = Provider.of<ToolsController>(context);
     final isDark = AppTheme.isDark(context);
+    final allSelected = toolsCtrl.statuses.isNotEmpty &&
+        toolsCtrl.statuses.every((s) => _selectedPaths.contains(s.path));
 
     return Scaffold(
-      appBar: AppBar(
-        title: Row(
-          children: [
-            Container(
-              width: 34,
-              height: 34,
-              padding: const EdgeInsets.all(5),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF25D366), Color(0xFF059669)],
-                ),
-                borderRadius: BorderRadius.circular(10),
+      appBar: _isSelectionMode
+          ? AppBar(
+              leading: IconButton(
+                icon: const Icon(Icons.close_rounded),
+                onPressed: _exitSelectionMode,
+                tooltip: 'Cancel Selection',
               ),
-              child: const CustomPaint(
-                painter: _StatusBadgePainter(color: Colors.white),
+              title: Text(
+                '${_selectedPaths.length} Selected',
+                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
               ),
-            ),
-            const SizedBox(width: 12),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Status Saver',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 18,
-                    color: AppTheme.textPrimary(context),
+              actions: [
+                IconButton(
+                  icon: Icon(
+                    allSelected ? Icons.deselect_rounded : Icons.select_all_rounded,
                   ),
+                  tooltip: allSelected ? 'Deselect All' : 'Select All',
+                  onPressed: () => _toggleSelectAll(toolsCtrl),
                 ),
-                Text(
-                  'WhatsApp & WA Business Media',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: AppTheme.accentEmerald,
+                IconButton(
+                  icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+                  tooltip: 'Delete Selected',
+                  onPressed: _selectedPaths.isEmpty
+                      ? null
+                      : () {
+                          final targets = toolsCtrl.statuses
+                              .where((s) => _selectedPaths.contains(s.path))
+                              .toList();
+                          _confirmAndDeleteStatuses(toolsCtrl, targets);
+                        },
+                ),
+              ],
+            )
+          : AppBar(
+              title: Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    padding: const EdgeInsets.all(5),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF25D366), Color(0xFF059669)],
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const CustomPaint(
+                      painter: _StatusBadgePainter(color: Colors.white),
+                    ),
                   ),
+                  const SizedBox(width: 12),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Status Saver',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 18,
+                          color: AppTheme.textPrimary(context),
+                        ),
+                      ),
+                      Text(
+                        'WhatsApp & WA Business Media',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.accentEmerald,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              actions: [
+                if (toolsCtrl.statuses.isNotEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.checklist_rounded),
+                    tooltip: 'Select Multiple',
+                    onPressed: () => _enterSelectionMode(),
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.refresh_rounded, color: AppTheme.accentEmerald),
+                  tooltip: 'Refresh Statuses',
+                  onPressed: () => toolsCtrl.loadStatuses(),
                 ),
               ],
             ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded, color: AppTheme.accentEmerald),
-            tooltip: 'Refresh Statuses',
-            onPressed: () => toolsCtrl.loadStatuses(),
-          ),
-        ],
-      ),
       body: Column(
         children: [
           // Clear Informative Header Card (No trademarked logo assets)
@@ -166,13 +319,19 @@ class _StatusSaverScreenState extends State<StatusSaverScreen> {
                 _buildSourceChip(
                   label: 'WhatsApp',
                   isSelected: toolsCtrl.selectedSource == StatusAppSource.whatsapp,
-                  onTap: () => toolsCtrl.setSelectedStatusSource(StatusAppSource.whatsapp),
+                  onTap: () {
+                    if (_isSelectionMode) _exitSelectionMode();
+                    toolsCtrl.setSelectedStatusSource(StatusAppSource.whatsapp);
+                  },
                 ),
                 const SizedBox(width: 10),
                 _buildSourceChip(
                   label: 'WA Business',
                   isSelected: toolsCtrl.selectedSource == StatusAppSource.whatsappBusiness,
-                  onTap: () => toolsCtrl.setSelectedStatusSource(StatusAppSource.whatsappBusiness),
+                  onTap: () {
+                    if (_isSelectionMode) _exitSelectionMode();
+                    toolsCtrl.setSelectedStatusSource(StatusAppSource.whatsappBusiness);
+                  },
                 ),
                 const Spacer(),
                 Text(
@@ -374,9 +533,15 @@ class _StatusSaverScreenState extends State<StatusSaverScreen> {
 
   Widget _buildStatusItemCard(StatusItemModel status, ToolsController toolsCtrl) {
     final isVideo = status.mediaType == StatusMediaType.video;
+    final isSelected = _isSelectionMode && _selectedPaths.contains(status.path);
 
     return GestureDetector(
+      onLongPress: () => _enterSelectionMode(status),
       onTap: () {
+        if (_isSelectionMode) {
+          _toggleSelection(status);
+          return;
+        }
         if (isVideo) {
           _playStatusVideo(status);
         } else {
@@ -387,7 +552,10 @@ class _StatusSaverScreenState extends State<StatusSaverScreen> {
         decoration: BoxDecoration(
           color: AppTheme.card(context),
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppTheme.border(context)),
+          border: Border.all(
+            color: isSelected ? Colors.redAccent : AppTheme.border(context),
+            width: isSelected ? 2.2 : 1.0,
+          ),
         ),
         clipBehavior: Clip.antiAlias,
         child: Stack(
@@ -444,51 +612,88 @@ class _StatusSaverScreenState extends State<StatusSaverScreen> {
                 ),
               ),
 
-            Positioned(
-              bottom: 0,
-              left: 0,
-              right: 0,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [Colors.transparent, Colors.black.withOpacity(0.88)],
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
+            // Selection badge OR Delete shortcut at top-right
+            if (_isSelectionMode)
+              Positioned(
+                top: 8,
+                right: 8,
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: isSelected ? Colors.redAccent : Colors.black.withOpacity(0.6),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 1.5),
+                  ),
+                  child: Icon(
+                    isSelected ? Icons.check_rounded : Icons.circle_outlined,
+                    color: Colors.white,
+                    size: 16,
                   ),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    IconButton(
-                      iconSize: 20,
-                      icon: Icon(
-                        status.isSaved ? Icons.check_circle_rounded : Icons.file_download_rounded,
-                        color: status.isSaved ? AppTheme.accentEmerald : Colors.white,
-                      ),
-                      tooltip: status.isSaved ? 'Saved to Gallery' : 'Save Status',
-                      onPressed: () async {
-                        await toolsCtrl.saveStatus(status);
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Saved to Gallery!'),
-                              duration: Duration(seconds: 2),
-                            ),
-                          );
-                        }
-                      },
+              )
+            else
+              Positioned(
+                top: 8,
+                right: 8,
+                child: GestureDetector(
+                  onTap: () => _confirmAndDeleteStatuses(toolsCtrl, [status]),
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withOpacity(0.65),
+                      shape: BoxShape.circle,
                     ),
-                    IconButton(
-                      iconSize: 20,
-                      icon: const Icon(Icons.share_rounded, color: Colors.white),
-                      tooltip: 'Share',
-                      onPressed: () => toolsCtrl.shareStatus(status),
-                    ),
-                  ],
+                    child: const Icon(Icons.delete_outline_rounded, color: Colors.white, size: 18),
+                  ),
                 ),
               ),
-            ),
+
+            if (!_isSelectionMode)
+              Positioned(
+                bottom: 0,
+                left: 0,
+                right: 0,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [Colors.transparent, Colors.black.withOpacity(0.88)],
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      IconButton(
+                        iconSize: 20,
+                        icon: Icon(
+                          status.isSaved ? Icons.check_circle_rounded : Icons.file_download_rounded,
+                          color: status.isSaved ? AppTheme.accentEmerald : Colors.white,
+                        ),
+                        tooltip: status.isSaved ? 'Saved to Gallery' : 'Save Status',
+                        onPressed: () async {
+                          await toolsCtrl.saveStatus(status);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Saved to Gallery!'),
+                                duration: Duration(seconds: 2),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                      IconButton(
+                        iconSize: 20,
+                        icon: const Icon(Icons.share_rounded, color: Colors.white),
+                        tooltip: 'Share',
+                        onPressed: () => toolsCtrl.shareStatus(status),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -551,10 +756,12 @@ class _StatusSaverScreenState extends State<StatusSaverScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
-                  if (isVideo) ...[
+                  if (isVideo)
                     ElevatedButton.icon(
                       icon: const Icon(Icons.play_arrow_rounded, size: 20),
                       label: const Text('Play Video'),
@@ -569,8 +776,6 @@ class _StatusSaverScreenState extends State<StatusSaverScreen> {
                         _playStatusVideo(status);
                       },
                     ),
-                    const SizedBox(width: 8),
-                  ],
                   ElevatedButton.icon(
                     icon: Icon(
                       status.isSaved ? Icons.check_circle_rounded : Icons.download_rounded,
@@ -593,7 +798,6 @@ class _StatusSaverScreenState extends State<StatusSaverScreen> {
                       }
                     },
                   ),
-                  const SizedBox(width: 8),
                   OutlinedButton.icon(
                     icon: const Icon(Icons.share_rounded, size: 20),
                     label: const Text('Share'),
@@ -607,6 +811,21 @@ class _StatusSaverScreenState extends State<StatusSaverScreen> {
                     onPressed: () {
                       Navigator.pop(ctx);
                       toolsCtrl.shareStatus(status);
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.delete_outline_rounded, size: 20, color: Colors.redAccent),
+                    label: const Text('Delete', style: TextStyle(color: Colors.redAccent)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.redAccent,
+                      backgroundColor: Colors.black54,
+                      side: const BorderSide(color: Colors.redAccent),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _confirmAndDeleteStatuses(toolsCtrl, [status]);
                     },
                   ),
                 ],

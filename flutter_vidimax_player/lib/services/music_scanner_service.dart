@@ -59,11 +59,18 @@ class MusicScannerService {
         lowerPath.contains('/whatsapp') ||
         lowerPath.contains('com.whatsapp') ||
         _whatsappAudioNameRegex.hasMatch(fileName) ||
+        lowerPath.contains('/recordings') ||
+        lowerPath.contains('/soundrecorder') ||
+        lowerPath.contains('/sound_recorder') ||
+        lowerPath.contains('/voicerecorder') ||
+        lowerPath.contains('/voice_recorder') ||
+        lowerPath.contains('/audiorecorder') ||
         lowerPath.contains('/callrecordings') ||
         lowerPath.contains('/call recordings') ||
         lowerPath.contains('/call_rec') ||
         lowerPath.contains('/callrecord') ||
-        lowerPath.contains('/voicemail')) {
+        lowerPath.contains('/voicemail') ||
+        lowerPath.contains('/phonerecord')) {
       return true;
     }
     return false;
@@ -216,7 +223,6 @@ class MusicScannerService {
       Directory('/storage/emulated/0/Quick Share'),
       Directory('/storage/emulated/0/Audio'),
       Directory('/storage/emulated/0/Podcasts'),
-      Directory('/storage/emulated/0/Recordings'),
       Directory('/storage/emulated/0/Bluetooth'),
       Directory('/storage/emulated/0/Snaptube/download'),
       Directory('/storage/emulated/0/Vidmate/download'),
@@ -323,6 +329,130 @@ class MusicScannerService {
     }
 
     return [];
+  }
+
+  static const String _specialCacheKey = 'rox_cached_special_audio_v1';
+
+  List<MusicModel> _parseSpecialList(List<dynamic> rawList) {
+    final list = <MusicModel>[];
+    final seen = <String>{};
+    for (final item in rawList) {
+      if (item is! Map) continue;
+      final path = item['path'] as String? ?? '';
+      if (path.isEmpty) continue;
+      if (!File(path).existsSync()) continue;
+      final canonical = _canonicalPathKey(path);
+      if (!seen.add(canonical)) continue;
+      final folder = (item['folder'] as String?)?.trim();
+      final safeFolder = (folder != null && folder.isNotEmpty) ? folder : 'Audio';
+      final rawTitle = (item['title'] as String?)?.trim() ?? '';
+      final safeTitle = rawTitle.isNotEmpty
+          ? rawTitle
+          : p.basenameWithoutExtension(path).replaceAll(RegExp(r'[_-]'), ' ');
+      final rawArtist = (item['artist'] as String?)?.trim() ?? '';
+      final safeArtist = rawArtist.isNotEmpty ? rawArtist : safeFolder;
+      final rawAlbum = (item['album'] as String?)?.trim() ?? '';
+      final safeAlbum = rawAlbum.isNotEmpty ? rawAlbum : safeFolder;
+      final durMs = (item['durationMs'] as num?)?.toInt() ?? 0;
+      final size = (item['size'] as num?)?.toInt() ?? 0;
+      final dateAddedMs = (item['dateAddedMs'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch;
+      list.add(
+        MusicModel(
+          id: (item['id'] as String?)?.isNotEmpty == true
+              ? item['id'] as String
+              : canonical.hashCode.toString(),
+          title: safeTitle,
+          artist: safeArtist,
+          album: safeAlbum,
+          path: path,
+          size: size,
+          duration: Duration(milliseconds: durMs),
+          folder: safeFolder,
+          dateAdded: DateTime.fromMillisecondsSinceEpoch(dateAddedMs),
+        ),
+      );
+    }
+    return list;
+  }
+
+  Future<Map<String, List<MusicModel>>> getCachedSpecialCategories() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final jsonStr = prefs.getString(_specialCacheKey);
+      if (jsonStr == null || jsonStr.isEmpty) return {};
+      final decoded = jsonDecode(jsonStr);
+      if (decoded is! Map) return {};
+      return {
+        'whatsappVoice': _parseSpecialList((decoded['whatsappVoice'] as List<dynamic>?) ?? const []),
+        'whatsappAudio': _parseSpecialList((decoded['whatsappAudio'] as List<dynamic>?) ?? const []),
+        'recordings': _parseSpecialList((decoded['recordings'] as List<dynamic>?) ?? const []),
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _saveSpecialCategoriesToCache(Map<String, List<MusicModel>> categories) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      Map<String, dynamic> encodeList(List<MusicModel> items) {
+        return {
+          'items': items
+              .map((m) => {
+                    'id': m.id,
+                    'title': m.title,
+                    'artist': m.artist,
+                    'album': m.album,
+                    'path': m.path,
+                    'size': m.size,
+                    'durationMs': m.duration.inMilliseconds,
+                    'folder': m.folder,
+                    'dateAddedMs': m.dateAdded.millisecondsSinceEpoch,
+                  })
+              .toList(),
+        };
+      }
+
+      final payload = {
+        'whatsappVoice': encodeList(categories['whatsappVoice'] ?? const [])['items'],
+        'whatsappAudio': encodeList(categories['whatsappAudio'] ?? const [])['items'],
+        'recordings': encodeList(categories['recordings'] ?? const [])['items'],
+      };
+      await prefs.setString(_specialCacheKey, jsonEncode(payload));
+    } catch (_) {}
+  }
+
+  Future<Map<String, List<MusicModel>>> scanSpecialAudioCategories() async {
+    if (!Platform.isAndroid) {
+      return {
+        'whatsappVoice': const [],
+        'whatsappAudio': const [],
+        'recordings': const [],
+      };
+    }
+
+    final raw = await SystemControlsService().querySpecialAudioCategories();
+    final result = <String, List<MusicModel>>{
+      'whatsappVoice': _parseSpecialList(raw['whatsappVoice'] ?? const []),
+      'whatsappAudio': _parseSpecialList(raw['whatsappAudio'] ?? const []),
+      'recordings': _parseSpecialList(raw['recordings'] ?? const []),
+    };
+    await _saveSpecialCategoriesToCache(result);
+    return result;
+  }
+
+  Future<void> updateAllCaches({
+    required List<MusicModel> allMusic,
+    required List<MusicModel> whatsappVoice,
+    required List<MusicModel> whatsappAudio,
+    required List<MusicModel> recordings,
+  }) async {
+    await _saveMusicToCache(allMusic);
+    await _saveSpecialCategoriesToCache({
+      'whatsappVoice': whatsappVoice,
+      'whatsappAudio': whatsappAudio,
+      'recordings': recordings,
+    });
   }
 
   List<MusicModel> _getSampleTracks() {

@@ -5,6 +5,7 @@ import '../models/status_item_model.dart';
 import '../services/audio_extractor_service.dart';
 import '../services/status_saver_service.dart';
 import '../services/permission_service.dart';
+import '../services/system_controls_service.dart';
 
 class ToolsController extends ChangeNotifier {
   final AudioExtractorService _audioService = AudioExtractorService();
@@ -158,6 +159,33 @@ class ToolsController extends ChangeNotifier {
 
   Future<void> shareStatus(StatusItemModel status) async {
     await _statusService.shareStatus(status);
+  }
+
+  Future<Map<String, dynamic>> deleteStatuses(List<StatusItemModel> targets) async {
+    if (targets.isEmpty) {
+      return {
+        'success': true,
+        'deletedPaths': <String>[],
+        'failedPaths': <String>[],
+        'cancelled': false,
+      };
+    }
+
+    final result = await SystemControlsService().deleteMediaFiles(
+      paths: targets.map((s) => s.path).toList(),
+      mediaType: 'auto',
+    );
+
+    final deletedSet = ((result['deletedPaths'] as List<dynamic>?) ?? const [])
+        .map((e) => e.toString())
+        .toSet();
+
+    if (deletedSet.isNotEmpty) {
+      _statuses.removeWhere((s) => deletedSet.contains(s.path));
+      notifyListeners();
+    }
+
+    return result;
   }
 
   @override

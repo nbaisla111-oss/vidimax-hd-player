@@ -150,7 +150,41 @@ class VideoController extends ChangeNotifier {
     _allVideos.removeWhere((v) => v.id == id);
     _folders = _scanner.groupVideosByFolder(_allVideos);
     _applyFilterAndSort();
+    _scanner.updateVideosCache(_allVideos);
     notifyListeners();
+  }
+
+  Future<Map<String, dynamic>> deleteVideos(List<VideoModel> targets) async {
+    if (targets.isEmpty) {
+      return {
+        'success': true,
+        'deletedPaths': <String>[],
+        'failedPaths': <String>[],
+        'cancelled': false,
+      };
+    }
+
+    final result = await SystemControlsService().deleteMediaFiles(
+      paths: targets.map((v) => v.path).toList(),
+      mediaType: 'video',
+    );
+
+    final deletedSet = ((result['deletedPaths'] as List<dynamic>?) ?? const [])
+        .map((e) => e.toString())
+        .toSet();
+
+    if (deletedSet.isNotEmpty) {
+      _allVideos.removeWhere((v) => deletedSet.contains(v.path));
+      _folders = _scanner.groupVideosByFolder(_allVideos);
+      if (_selectedFolder != null && !_folders.containsKey(_selectedFolder)) {
+        _selectedFolder = null;
+      }
+      _applyFilterAndSort();
+      await _scanner.updateVideosCache(_allVideos);
+      notifyListeners();
+    }
+
+    return result;
   }
 
   @override

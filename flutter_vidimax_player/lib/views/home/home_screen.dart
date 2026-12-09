@@ -1,10 +1,8 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../controllers/video_controller.dart';
 import '../../controllers/vault_controller.dart';
 import '../../models/video_model.dart';
-import '../../models/folder_model.dart';
 import '../../utils/app_theme.dart';
 import '../../widgets/video_thumbnail_widget.dart';
 import '../player/custom_video_player_screen.dart';
@@ -19,6 +17,8 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   bool _showFolders = false;
+  bool _isSelectionMode = false;
+  final Set<String> _selectedPaths = {};
 
   @override
   void dispose() {
@@ -26,68 +26,219 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
+  void _enterSelectionMode([VideoModel? initialVideo]) {
+    setState(() {
+      _showFolders = false;
+      _isSelectionMode = true;
+      if (initialVideo != null) {
+        _selectedPaths.add(initialVideo.path);
+      }
+    });
+  }
+
+  void _exitSelectionMode() {
+    setState(() {
+      _isSelectionMode = false;
+      _selectedPaths.clear();
+    });
+  }
+
+  void _toggleSelection(VideoModel video) {
+    setState(() {
+      if (_selectedPaths.contains(video.path)) {
+        _selectedPaths.remove(video.path);
+        if (_selectedPaths.isEmpty) {
+          _isSelectionMode = false;
+        }
+      } else {
+        _selectedPaths.add(video.path);
+      }
+    });
+  }
+
+  void _toggleSelectAll(VideoController videoCtrl) {
+    final visible = videoCtrl.videos;
+    if (visible.isEmpty) return;
+    setState(() {
+      final allSelected = visible.every((v) => _selectedPaths.contains(v.path));
+      if (allSelected) {
+        _selectedPaths.clear();
+      } else {
+        _selectedPaths.addAll(visible.map((v) => v.path));
+      }
+    });
+  }
+
+  Future<void> _confirmAndDeleteVideos(
+    VideoController videoCtrl,
+    List<VideoModel> targets,
+  ) async {
+    if (targets.isEmpty) return;
+    final count = targets.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(count == 1 ? 'Delete Video?' : 'Delete $count Videos?'),
+        content: Text(
+          count == 1
+              ? 'Permanently delete "${targets.first.title}" (${targets.first.formattedSize}) from device storage and Gallery?'
+              : 'Permanently delete $count selected videos from device storage and Gallery? This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final result = await videoCtrl.deleteVideos(targets);
+    final deletedPaths = (result['deletedPaths'] as List<dynamic>?) ?? const [];
+    final cancelled = result['cancelled'] as bool? ?? false;
+
+    if (!mounted) return;
+    setState(() {
+      _selectedPaths.removeWhere((p) => deletedPaths.contains(p));
+      if (_selectedPaths.isEmpty) {
+        _isSelectionMode = false;
+      }
+    });
+
+    if (deletedPaths.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            deletedPaths.length == 1
+                ? 'Video deleted permanently'
+                : '${deletedPaths.length} videos deleted permanently',
+          ),
+        ),
+      );
+    } else if (cancelled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Deletion cancelled')),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to delete selected video(s). Check storage permissions.')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final videoCtrl = Provider.of<VideoController>(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final visibleVideos = videoCtrl.videos;
+    final allSelected = visibleVideos.isNotEmpty &&
+        visibleVideos.every((v) => _selectedPaths.contains(v.path));
 
     return Scaffold(
-      appBar: AppBar(
-        title: Row(
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(9),
-              child: Image.asset(
-                'assets/images/app_icon.png',
-                width: 32,
-                height: 32,
-                fit: BoxFit.cover,
+      appBar: _isSelectionMode
+          ? AppBar(
+              leading: IconButton(
+                icon: const Icon(Icons.close_rounded),
+                onPressed: _exitSelectionMode,
+                tooltip: 'Cancel Selection',
               ),
+              title: Text(
+                '${_selectedPaths.length} Selected',
+                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+              ),
+              actions: [
+                IconButton(
+                  icon: Icon(
+                    allSelected ? Icons.deselect_rounded : Icons.select_all_rounded,
+                  ),
+                  tooltip: allSelected ? 'Deselect All' : 'Select All',
+                  onPressed: () => _toggleSelectAll(videoCtrl),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+                  tooltip: 'Delete Selected',
+                  onPressed: _selectedPaths.isEmpty
+                      ? null
+                      : () {
+                          final targets = visibleVideos
+                              .where((v) => _selectedPaths.contains(v.path))
+                              .toList();
+                          _confirmAndDeleteVideos(videoCtrl, targets);
+                        },
+                ),
+              ],
+            )
+          : AppBar(
+              title: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(9),
+                    child: Image.asset(
+                      'assets/images/app_icon.png',
+                      width: 32,
+                      height: 32,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    videoCtrl.selectedFolder ?? 'Rox Player',
+                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 20),
+                  ),
+                ],
+              ),
+              actions: [
+                if (videoCtrl.selectedFolder != null)
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => videoCtrl.selectFolder(null),
+                    tooltip: 'Clear folder filter',
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.checklist_rounded),
+                  onPressed: () => _enterSelectionMode(),
+                  tooltip: 'Select Multiple',
+                ),
+                IconButton(
+                  icon: const Icon(Icons.refresh_rounded),
+                  onPressed: () => videoCtrl.loadVideos(),
+                  tooltip: 'Rescan storage',
+                ),
+                PopupMenuButton<VideoSortMode>(
+                  icon: const Icon(Icons.sort_rounded),
+                  tooltip: 'Sort by',
+                  onSelected: (mode) => videoCtrl.setSortMode(mode),
+                  itemBuilder: (context) => [
+                    const PopupMenuItem(
+                      value: VideoSortMode.dateDesc,
+                      child: Text('Date (Newest First)'),
+                    ),
+                    const PopupMenuItem(
+                      value: VideoSortMode.nameAsc,
+                      child: Text('Name (A to Z)'),
+                    ),
+                    const PopupMenuItem(
+                      value: VideoSortMode.sizeDesc,
+                      child: Text('Size (Largest First)'),
+                    ),
+                    const PopupMenuItem(
+                      value: VideoSortMode.durationDesc,
+                      child: Text('Duration (Longest First)'),
+                    ),
+                  ],
+                ),
+              ],
             ),
-            const SizedBox(width: 12),
-            Text(
-              videoCtrl.selectedFolder ?? 'Rox Player',
-              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 20),
-            ),
-          ],
-        ),
-        actions: [
-          if (videoCtrl.selectedFolder != null)
-            IconButton(
-              icon: const Icon(Icons.close_rounded),
-              onPressed: () => videoCtrl.selectFolder(null),
-              tooltip: 'Clear folder filter',
-            ),
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: () => videoCtrl.loadVideos(),
-            tooltip: 'Rescan storage',
-          ),
-          PopupMenuButton<VideoSortMode>(
-            icon: const Icon(Icons.sort_rounded),
-            tooltip: 'Sort by',
-            onSelected: (mode) => videoCtrl.setSortMode(mode),
-            itemBuilder: (context) => [
-              const PopupMenuItem(
-                value: VideoSortMode.dateDesc,
-                child: Text('Date (Newest First)'),
-              ),
-              const PopupMenuItem(
-                value: VideoSortMode.nameAsc,
-                child: Text('Name (A to Z)'),
-              ),
-              const PopupMenuItem(
-                value: VideoSortMode.sizeDesc,
-                child: Text('Size (Largest First)'),
-              ),
-              const PopupMenuItem(
-                value: VideoSortMode.durationDesc,
-                child: Text('Duration (Longest First)'),
-              ),
-            ],
-          ),
-        ],
-      ),
       body: Column(
         children: [
           // Search Bar & Filter Toggle
@@ -151,7 +302,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     _buildFilterChip(
                       label: 'Folders (${videoCtrl.folders.length})',
                       isSelected: _showFolders,
-                      onTap: () => setState(() => _showFolders = true),
+                      onTap: () {
+                        if (_isSelectionMode) {
+                          _exitSelectionMode();
+                        }
+                        setState(() => _showFolders = true);
+                      },
                     ),
                   ],
                 ),
@@ -316,8 +472,16 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildVideoCard(VideoModel video, VideoController videoCtrl, int index) {
+    final isSelected = _isSelectionMode && _selectedPaths.contains(video.path);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return InkWell(
+      onLongPress: () => _enterSelectionMode(video),
       onTap: () {
+        if (_isSelectionMode) {
+          _toggleSelection(video);
+          return;
+        }
         Navigator.of(context).push(
           MaterialPageRoute(
             builder: (_) => CustomVideoPlayerScreen(
@@ -332,12 +496,26 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Container(
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: AppTheme.card(context),
+          color: isSelected
+              ? Colors.redAccent.withOpacity(isDark ? 0.16 : 0.08)
+              : AppTheme.card(context),
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppTheme.border(context)),
+          border: Border.all(
+            color: isSelected ? Colors.redAccent : AppTheme.border(context),
+            width: isSelected ? 1.5 : 1.0,
+          ),
         ),
         child: Row(
           children: [
+            if (_isSelectionMode)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Checkbox(
+                  value: isSelected,
+                  activeColor: Colors.redAccent,
+                  onChanged: (_) => _toggleSelection(video),
+                ),
+              ),
             // Thumbnail preview with duration badge
             Stack(
               children: [
@@ -398,70 +576,86 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             // Context Action Menu
-            PopupMenuButton<String>(
-              icon: Icon(Icons.more_vert_rounded, color: AppTheme.textMuted(context), size: 20),
-              color: AppTheme.surface(context),
-              onSelected: (action) {
-                if (action == 'play') {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => CustomVideoPlayerScreen(
-                        video: video,
-                        playlist: videoCtrl.videos,
-                        initialIndex: index,
+            if (!_isSelectionMode)
+              PopupMenuButton<String>(
+                icon: Icon(Icons.more_vert_rounded, color: AppTheme.textMuted(context), size: 20),
+                color: AppTheme.surface(context),
+                onSelected: (action) async {
+                  if (action == 'play') {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => CustomVideoPlayerScreen(
+                          video: video,
+                          playlist: videoCtrl.videos,
+                          initialIndex: index,
+                        ),
                       ),
-                    ),
-                  );
-                } else if (action == 'vault') {
-                  final vaultCtrl = Provider.of<VaultController>(context, listen: false);
-                  if (vaultCtrl.isUnlocked) {
-                    vaultCtrl.hideVideo(video);
-                    videoCtrl.removeVideoLocally(video.id);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Video securely moved to Secret Vault')),
                     );
-                  } else {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Please unlock Secret Vault first in Tools > Secret Vault')),
-                    );
+                  } else if (action == 'vault') {
+                    final vaultCtrl = Provider.of<VaultController>(context, listen: false);
+                    if (vaultCtrl.isUnlocked) {
+                      vaultCtrl.hideVideo(video);
+                      videoCtrl.removeVideoLocally(video.id);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Video securely moved to Secret Vault')),
+                      );
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Please unlock Secret Vault first in Tools > Secret Vault')),
+                      );
+                    }
+                  } else if (action == 'info') {
+                    _showVideoInfoDialog(video);
+                  } else if (action == 'delete') {
+                    await _confirmAndDeleteVideos(videoCtrl, [video]);
                   }
-                } else if (action == 'info') {
-                  _showVideoInfoDialog(video);
-                }
-              },
-              itemBuilder: (ctx) => [
-                PopupMenuItem(
-                  value: 'play',
-                  child: Row(
-                    children: [
-                      Icon(Icons.play_arrow_rounded, size: 18, color: AppTheme.textPrimary(ctx)),
-                      const SizedBox(width: 8),
-                      Text('Play Video', style: TextStyle(color: AppTheme.textPrimary(ctx))),
-                    ],
+                },
+                itemBuilder: (ctx) => [
+                  PopupMenuItem(
+                    value: 'play',
+                    child: Row(
+                      children: [
+                        Icon(Icons.play_arrow_rounded, size: 18, color: AppTheme.textPrimary(ctx)),
+                        const SizedBox(width: 8),
+                        Text('Play Video', style: TextStyle(color: AppTheme.textPrimary(ctx))),
+                      ],
+                    ),
                   ),
-                ),
-                PopupMenuItem(
-                  value: 'vault',
-                  child: Row(
-                    children: [
-                      Icon(Icons.lock_outline_rounded, size: 18, color: AppTheme.accent(ctx)),
-                      const SizedBox(width: 8),
-                      Text('Move to Secret Vault', style: TextStyle(color: AppTheme.textPrimary(ctx))),
-                    ],
+                  PopupMenuItem(
+                    value: 'vault',
+                    child: Row(
+                      children: [
+                        Icon(Icons.lock_outline_rounded, size: 18, color: AppTheme.accent(ctx)),
+                        const SizedBox(width: 8),
+                        Text('Move to Secret Vault', style: TextStyle(color: AppTheme.textPrimary(ctx))),
+                      ],
+                    ),
                   ),
-                ),
-                PopupMenuItem(
-                  value: 'info',
-                  child: Row(
-                    children: [
-                      Icon(Icons.info_outline_rounded, size: 18, color: AppTheme.textPrimary(ctx)),
-                      const SizedBox(width: 8),
-                      Text('Video Properties', style: TextStyle(color: AppTheme.textPrimary(ctx))),
-                    ],
+                  PopupMenuItem(
+                    value: 'info',
+                    child: Row(
+                      children: [
+                        Icon(Icons.info_outline_rounded, size: 18, color: AppTheme.textPrimary(ctx)),
+                        const SizedBox(width: 8),
+                        Text('Video Properties', style: TextStyle(color: AppTheme.textPrimary(ctx))),
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            ),
+                  const PopupMenuItem(
+                    value: 'delete',
+                    child: Row(
+                      children: [
+                        Icon(Icons.delete_outline_rounded, size: 18, color: Colors.redAccent),
+                        SizedBox(width: 8),
+                        Text(
+                          'Delete Video',
+                          style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
           ],
         ),
       ),

@@ -6,6 +6,7 @@ import '../../controllers/music_controller.dart';
 import '../../models/music_model.dart';
 import '../../utils/app_theme.dart';
 import '../../widgets/audio_artwork_widget.dart';
+import 'equalizer_sheet.dart';
 import 'music_queue_bottom_sheet.dart';
 
 class NowPlayingScreen extends StatefulWidget {
@@ -391,35 +392,90 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> with SingleTickerPr
                 ),
                 const SizedBox(height: 14),
 
-                // Quick Queue Opener Pill Button
-                InkWell(
-                  onTap: () => MusicQueueBottomSheet.show(context),
-                  borderRadius: BorderRadius.circular(20),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: isDark ? Colors.white.withOpacity(0.1) : AppTheme.surfaceLight,
+                // Bottom Utility Row: Equalizer (bottom-left) & Queue
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    InkWell(
+                      onTap: () => EqualizerBottomSheet.show(context),
                       borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: AppTheme.border(context)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.queue_music_rounded, size: 18, color: AppTheme.accent(context)),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Queue (${musicCtrl.playlist.length} Songs)',
-                          style: TextStyle(
-                            color: AppTheme.textPrimary(context),
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: musicCtrl.eqEnabled
+                              ? AppTheme.accentEmerald.withOpacity(isDark ? 0.18 : 0.12)
+                              : (isDark ? Colors.white.withOpacity(0.1) : AppTheme.surfaceLight),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: musicCtrl.eqEnabled
+                                ? AppTheme.accentEmerald.withOpacity(0.7)
+                                : AppTheme.border(context),
                           ),
                         ),
-                        const SizedBox(width: 4),
-                        Icon(Icons.keyboard_arrow_up_rounded, size: 18, color: AppTheme.accent(context)),
-                      ],
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.equalizer_rounded,
+                              size: 18,
+                              color: musicCtrl.eqEnabled
+                                  ? AppTheme.accentEmerald
+                                  : AppTheme.accent(context),
+                            ),
+                            const SizedBox(width: 7),
+                            Text(
+                              musicCtrl.eqEnabled ? 'EQ · ${musicCtrl.eqPreset}' : 'Equalizer',
+                              style: TextStyle(
+                                color: AppTheme.textPrimary(context),
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            if (musicCtrl.eqEnabled) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: const BoxDecoration(
+                                  color: AppTheme.accentEmerald,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
                     ),
-                  ),
+                    InkWell(
+                      onTap: () => MusicQueueBottomSheet.show(context),
+                      borderRadius: BorderRadius.circular(20),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: isDark ? Colors.white.withOpacity(0.1) : AppTheme.surfaceLight,
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: AppTheme.border(context)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.queue_music_rounded, size: 18, color: AppTheme.accent(context)),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Queue (${musicCtrl.playlist.length})',
+                              style: TextStyle(
+                                color: AppTheme.textPrimary(context),
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(Icons.keyboard_arrow_up_rounded, size: 18, color: AppTheme.accent(context)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const Spacer(flex: 1),
               ],

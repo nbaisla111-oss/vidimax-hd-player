@@ -15,6 +15,7 @@ class SystemControlsService {
   void Function(String action)? _videoMediaActionHandler;
   VoidCallback? _onAudioLibraryChanged;
   VoidCallback? _onVideoLibraryChanged;
+  void Function(Map<String, dynamic> state)? _onAudioEngineState;
 
   SystemControlsService._internal() {
     _channel.setMethodCallHandler(_handleMethodCall);
@@ -32,6 +33,10 @@ class SystemControlsService {
 
   void setVideoLibraryChangedHandler(VoidCallback? handler) {
     _onVideoLibraryChanged = handler;
+  }
+
+  void setAudioEngineStateHandler(void Function(Map<String, dynamic> state)? handler) {
+    _onAudioEngineState = handler;
   }
 
   void setVideoHandlers({
@@ -80,6 +85,11 @@ class SystemControlsService {
       case 'onVideoLibraryChanged':
         _onVideoLibraryChanged?.call();
         break;
+      case 'onAudioEngineState':
+        if (call.arguments is Map) {
+          _onAudioEngineState?.call(Map<String, dynamic>.from(call.arguments as Map));
+        }
+        break;
     }
   }
 
@@ -96,6 +106,206 @@ class SystemControlsService {
       return parsed;
     } catch (_) {
       return [];
+    }
+  }
+
+  Future<Map<String, List<Map<String, dynamic>>>> querySpecialAudioCategories() async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>('querySpecialAudioCategories');
+      if (raw == null) return {};
+      final Map<String, List<Map<String, dynamic>>> result = {};
+      raw.forEach((key, value) {
+        if (key is String && value is List) {
+          final parsedList = <Map<String, dynamic>>[];
+          for (final entry in value) {
+            if (entry is Map) {
+              parsedList.add(Map<String, dynamic>.from(entry));
+            }
+          }
+          result[key] = parsedList;
+        }
+      });
+      return result;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<Map<String, dynamic>> deleteMediaFiles({
+    required List<String> paths,
+    String mediaType = 'auto',
+  }) async {
+    if (paths.isEmpty) {
+      return {
+        'success': true,
+        'deletedPaths': <String>[],
+        'failedPaths': <String>[],
+        'cancelled': false,
+      };
+    }
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'deleteMediaFiles',
+        {
+          'paths': paths,
+          'mediaType': mediaType,
+        },
+      );
+      if (raw == null) {
+        return {
+          'success': false,
+          'deletedPaths': <String>[],
+          'failedPaths': paths,
+          'cancelled': false,
+        };
+      }
+      return Map<String, dynamic>.from(raw);
+    } catch (e) {
+      return {
+        'success': false,
+        'deletedPaths': <String>[],
+        'failedPaths': paths,
+        'cancelled': false,
+        'error': e.toString(),
+      };
+    }
+  }
+
+  Future<bool> audioEnginePlay(String path) async {
+    try {
+      return await _channel.invokeMethod<bool>('audioEnginePlay', {'path': path}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> audioEnginePause() async {
+    try {
+      return await _channel.invokeMethod<bool>('audioEnginePause') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> audioEngineResume() async {
+    try {
+      return await _channel.invokeMethod<bool>('audioEngineResume') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> audioEngineStop() async {
+    try {
+      return await _channel.invokeMethod<bool>('audioEngineStop') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> audioEngineSeek(int positionMs) async {
+    try {
+      return await _channel.invokeMethod<bool>('audioEngineSeek', {'positionMs': positionMs}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<Map<String, dynamic>> getEqualizerInfo() async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>('getEqualizerInfo');
+      if (raw == null) return {'supported': false};
+      return Map<String, dynamic>.from(raw);
+    } catch (_) {
+      return {'supported': false};
+    }
+  }
+
+  Future<Map<String, dynamic>> setEqualizerEnabled(bool enabled) async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'setEqualizerEnabled',
+        {'enabled': enabled},
+      );
+      if (raw == null) return {'supported': false};
+      return Map<String, dynamic>.from(raw);
+    } catch (_) {
+      return {'supported': false};
+    }
+  }
+
+  Future<Map<String, dynamic>> setEqualizerBandLevel(int bandIndex, int levelMb) async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'setEqualizerBandLevel',
+        {'bandIndex': bandIndex, 'levelMb': levelMb},
+      );
+      if (raw == null) return {'supported': false};
+      return Map<String, dynamic>.from(raw);
+    } catch (_) {
+      return {'supported': false};
+    }
+  }
+
+  Future<Map<String, dynamic>> applyEqualizerPreset(String preset) async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'applyEqualizerPreset',
+        {'preset': preset},
+      );
+      if (raw == null) return {'supported': false};
+      return Map<String, dynamic>.from(raw);
+    } catch (_) {
+      return {'supported': false};
+    }
+  }
+
+  Future<Map<String, dynamic>> setBassBoostStrength(int strength) async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'setBassBoostStrength',
+        {'strength': strength},
+      );
+      if (raw == null) return {'supported': false};
+      return Map<String, dynamic>.from(raw);
+    } catch (_) {
+      return {'supported': false};
+    }
+  }
+
+  Future<Map<String, dynamic>> setLoudnessGain(int gainMb) async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'setLoudnessGain',
+        {'gainMb': gainMb},
+      );
+      if (raw == null) return {'supported': false};
+      return Map<String, dynamic>.from(raw);
+    } catch (_) {
+      return {'supported': false};
+    }
+  }
+
+  Future<Map<String, dynamic>> setVirtualizerStrength(int strength) async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>(
+        'setVirtualizerStrength',
+        {'strength': strength},
+      );
+      if (raw == null) return {'supported': false};
+      return Map<String, dynamic>.from(raw);
+    } catch (_) {
+      return {'supported': false};
+    }
+  }
+
+  Future<Map<String, dynamic>> resetEqualizer() async {
+    try {
+      final raw = await _channel.invokeMapMethod<dynamic, dynamic>('resetEqualizer');
+      if (raw == null) return {'supported': false};
+      return Map<String, dynamic>.from(raw);
+    } catch (_) {
+      return {'supported': false};
     }
   }
 

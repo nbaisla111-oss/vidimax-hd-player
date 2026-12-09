@@ -99,6 +99,10 @@ class VideoScannerService {
     } catch (_) {}
   }
 
+  Future<void> updateVideosCache(List<VideoModel> videos) async {
+    await _saveVideosToCache(videos);
+  }
+
   /// Scan storage directories for video files fast without blocking UI
   Future<List<VideoModel>> scanDeviceVideos() async {
     final List<VideoModel> videos = [];

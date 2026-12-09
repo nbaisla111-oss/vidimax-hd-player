@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:audioplayers/audioplayers.dart';
@@ -10,11 +11,41 @@ import '../services/system_controls_service.dart';
 
 enum MusicLoopMode { off, all, single }
 
+enum AudioCategory { allMusic, whatsappVoice, whatsappAudio, recordings }
+
+class EqBandModel {
+  final int index;
+  final int centerFreqHz;
+  final String label;
+  final int levelMb;
+
+  const EqBandModel({
+    required this.index,
+    required this.centerFreqHz,
+    required this.label,
+    required this.levelMb,
+  });
+
+  EqBandModel copyWith({int? levelMb}) {
+    return EqBandModel(
+      index: index,
+      centerFreqHz: centerFreqHz,
+      label: label,
+      levelMb: levelMb ?? this.levelMb,
+    );
+  }
+}
+
 class MusicController extends ChangeNotifier with WidgetsBindingObserver {
   final MusicScannerService _scannerService = MusicScannerService();
   final AudioPlayer _audioPlayer = AudioPlayer();
 
   List<MusicModel> _allSongs = [];
+  List<MusicModel> _whatsappVoiceSongs = [];
+  List<MusicModel> _whatsappAudioSongs = [];
+  List<MusicModel> _recordingSongs = [];
+  AudioCategory _selectedCategory = AudioCategory.allMusic;
+
   List<MusicModel> _playlist = [];
   int _currentIndex = -1;
 
@@ -29,7 +60,36 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
   final Set<String> _favoriteIds = {};
   int _sortOption = 0; // 0: Date, 1: Name, 2: Duration, 3: Artist
 
-  // Getters
+  // Real Android Hardware Equalizer State
+  bool _eqSupported = true;
+  bool _eqEnabled = false;
+  String _eqPreset = 'Normal';
+  List<String> _eqPresets = const [
+    'Custom',
+    'Bass booster',
+    'Vocal booster',
+    'Treble booster',
+    'Normal',
+    'Pop',
+    'HipHop',
+    'Rock',
+    'Electronic',
+    'Heavy metal',
+    'R&B',
+    'Folk',
+    'Dance',
+    'Jazz',
+    'Classic',
+    'Latin',
+  ];
+  List<EqBandModel> _eqBands = const [];
+  int _eqMinMb = -1500;
+  int _eqMaxMb = 1500;
+  int _bassStrength = 0; // 0..1000
+  int _loudnessGainMb = 0; // 0..1500
+  int _virtualizerStrength = 0; // 0..1000
+
+  // Playback Getters
   bool get isPlaying => _isPlaying;
   Duration get position => _position;
   Duration get duration => _duration;
@@ -39,8 +99,47 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
   String get searchQuery => _searchQuery;
   String? get selectedFolder => _selectedFolder;
   int get sortOption => _sortOption;
-  List<MusicModel> get playlist => _playlist.isNotEmpty ? _playlist : _allSongs;
+  AudioCategory get selectedCategory => _selectedCategory;
+  List<MusicModel> get playlist => _playlist.isNotEmpty ? _playlist : _activeCategoryPool;
   int get currentIndex => _currentIndex;
+
+  // Equalizer Getters
+  bool get eqSupported => _eqSupported;
+  bool get eqEnabled => _eqEnabled;
+  String get eqPreset => _eqPreset;
+  List<String> get eqPresets => _eqPresets;
+  List<EqBandModel> get eqBands => _eqBands;
+  int get eqMinMb => _eqMinMb;
+  int get eqMaxMb => _eqMaxMb;
+  int get bassStrength => _bassStrength;
+  int get loudnessGainMb => _loudnessGainMb;
+  int get virtualizerStrength => _virtualizerStrength;
+
+  List<MusicModel> get _activeCategoryPool {
+    switch (_selectedCategory) {
+      case AudioCategory.whatsappVoice:
+        return _whatsappVoiceSongs;
+      case AudioCategory.whatsappAudio:
+        return _whatsappAudioSongs;
+      case AudioCategory.recordings:
+        return _recordingSongs;
+      case AudioCategory.allMusic:
+        return _allSongs;
+    }
+  }
+
+  int categoryCount(AudioCategory category) {
+    switch (category) {
+      case AudioCategory.whatsappVoice:
+        return _whatsappVoiceSongs.length;
+      case AudioCategory.whatsappAudio:
+        return _whatsappAudioSongs.length;
+      case AudioCategory.recordings:
+        return _recordingSongs.length;
+      case AudioCategory.allMusic:
+        return _allSongs.length;
+    }
+  }
 
   MusicModel? get currentSong {
     final list = playlist;
@@ -52,7 +151,7 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
 
   List<String> get folders {
     final Set<String> set = {};
-    for (final song in _allSongs) {
+    for (final song in _activeCategoryPool) {
       if (song.folder.isNotEmpty) {
         set.add(song.folder);
       }
@@ -61,11 +160,20 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   List<MusicModel> get favoriteSongs {
-    return _allSongs.where((s) => _favoriteIds.contains(s.id)).toList();
+    final seen = <String>{};
+    final combined = <MusicModel>[];
+    for (final pool in [_allSongs, _whatsappAudioSongs, _whatsappVoiceSongs, _recordingSongs]) {
+      for (final s in pool) {
+        if (_favoriteIds.contains(s.id) && seen.add(s.id)) {
+          combined.add(s.copyWith(isFavorite: true));
+        }
+      }
+    }
+    return combined;
   }
 
   List<MusicModel> get songs {
-    List<MusicModel> list = List.from(_allSongs);
+    List<MusicModel> list = List.from(_activeCategoryPool);
 
     // Apply folder filter
     if (_selectedFolder != null) {
@@ -78,7 +186,8 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
       list = list.where((s) {
         return s.title.toLowerCase().contains(q) ||
             s.artist.toLowerCase().contains(q) ||
-            s.album.toLowerCase().contains(q);
+            s.album.toLowerCase().contains(q) ||
+            s.folder.toLowerCase().contains(q);
       }).toList();
     }
 
@@ -112,12 +221,17 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
   bool _pendingRescan = false;
   DateTime? _lastScanAt;
 
+  bool _isChangingTrack = false;
+  DateTime _trackStartTime = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _usingNativeEngine = false;
+
   Future<void> init() async {
     WidgetsBinding.instance.addObserver(this);
     SystemControlsService().setMusicMediaActionHandler(_handleMediaNotificationAction);
     SystemControlsService().setAudioLibraryChangedHandler(() {
       scanMusic(silent: _allSongs.isNotEmpty);
     });
+    SystemControlsService().setAudioEngineStateHandler(_handleNativeAudioEngineState);
     _permissionSub = PermissionService().onPermissionsUpdated.listen((_) {
       checkPermissionAndAutoRefresh();
     });
@@ -125,10 +239,25 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
     _initAudioListeners();
     await _loadFavorites();
 
-    // 1. Load cached tracks immediately (0ms UI display)
+    if (Platform.isAndroid) {
+      unawaited(loadEqualizerInfo());
+    }
+
+    // 1. Load cached tracks + special audio categories immediately (0ms UI display)
     final cached = await _scannerService.getCachedMusic();
-    if (cached.isNotEmpty) {
+    final cachedSpecial = await _scannerService.getCachedSpecialCategories();
+    if (cached.isNotEmpty || cachedSpecial.isNotEmpty) {
       _allSongs = cached.map((s) => s.copyWith(isFavorite: _favoriteIds.contains(s.id))).toList();
+      _whatsappVoiceSongs = (cachedSpecial['whatsappVoice'] ?? const [])
+          .map((s) => s.copyWith(isFavorite: _favoriteIds.contains(s.id)))
+          .toList();
+      _whatsappAudioSongs = (cachedSpecial['whatsappAudio'] ?? const [])
+          .map((s) => s.copyWith(isFavorite: _favoriteIds.contains(s.id)))
+          .toList();
+      _recordingSongs = (cachedSpecial['recordings'] ?? const [])
+          .map((s) => s.copyWith(isFavorite: _favoriteIds.contains(s.id)))
+          .toList();
+
       if (_playlist.isEmpty) {
         _playlist = List.from(_allSongs);
       }
@@ -143,7 +272,7 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
       hasPerm = await permService.hasAudioPermission();
     }
 
-    // 3. Perform complete MediaStore + directory scan
+    // 3. Perform complete MediaStore + directory + WhatsApp/Recordings scan
     await scanMusic(silent: _allSongs.isNotEmpty);
 
     // 4. Short delayed backup scan in case OS MediaStore finished indexing just after grant
@@ -200,7 +329,11 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> pausePlayback({bool clearNotification = false}) async {
     try {
-      await _audioPlayer.pause();
+      if (_usingNativeEngine) {
+        await SystemControlsService().audioEnginePause();
+      } else {
+        await _audioPlayer.pause();
+      }
       _isPlaying = false;
       if (clearNotification) {
         _lastNotifiedSongId = null;
@@ -245,11 +378,50 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
-  bool _isChangingTrack = false;
-  DateTime _trackStartTime = DateTime.fromMillisecondsSinceEpoch(0);
+  void _handleNativeAudioEngineState(Map<String, dynamic> state) {
+    if (!_usingNativeEngine) return;
+
+    final playing = state['playing'] as bool? ?? false;
+    final completed = state['completed'] as bool? ?? false;
+    final posMs = (state['positionMs'] as num?)?.toInt() ?? 0;
+    final durMs = (state['durationMs'] as num?)?.toInt() ?? 0;
+
+    final playingChanged = _isPlaying != playing;
+    _isPlaying = playing;
+    _position = Duration(milliseconds: posMs.clamp(0, 1 << 30));
+    if (durMs > 0) {
+      _duration = Duration(milliseconds: durMs);
+    }
+
+    if (completed) {
+      if (_isChangingTrack) {
+        notifyListeners();
+        return;
+      }
+      final elapsedMs = DateTime.now().difference(_trackStartTime).inMilliseconds;
+      if (elapsedMs < 800 && _duration.inSeconds > 2) {
+        notifyListeners();
+        return;
+      }
+      if (_loopMode == MusicLoopMode.single) {
+        SystemControlsService().audioEngineSeek(0).then((_) {
+          SystemControlsService().audioEngineResume();
+        });
+      } else {
+        playNext(autoTrigger: true);
+      }
+      return;
+    }
+
+    if (playingChanged && currentSong != null) {
+      _syncMediaNotification(force: true);
+    }
+    notifyListeners();
+  }
 
   void _initAudioListeners() {
     _audioPlayer.onPlayerStateChanged.listen((state) {
+      if (_usingNativeEngine) return;
       _isPlaying = state == PlayerState.playing;
       if (currentSong != null) {
         _syncMediaNotification(force: true);
@@ -258,6 +430,7 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
     });
 
     _audioPlayer.onDurationChanged.listen((newDuration) {
+      if (_usingNativeEngine) return;
       _duration = newDuration;
       if (currentSong != null && newDuration > Duration.zero) {
         _syncMediaNotification(force: true);
@@ -266,12 +439,13 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
     });
 
     _audioPlayer.onPositionChanged.listen((newPosition) {
+      if (_usingNativeEngine) return;
       _position = newPosition;
       notifyListeners();
     });
 
     _audioPlayer.onPlayerComplete.listen((_) {
-      // Discard complete events during track switching or false ExoPlayer stops
+      if (_usingNativeEngine) return;
       if (_isChangingTrack) return;
 
       final elapsedMs = DateTime.now().difference(_trackStartTime).inMilliseconds;
@@ -302,8 +476,14 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
 
     try {
       final hasPerm = await PermissionService().hasAudioPermission();
-      final scanned = await _scannerService.scanDeviceMusic(allowSampleFallback: hasPerm);
+      final results = await Future.wait([
+        _scannerService.scanDeviceMusic(allowSampleFallback: hasPerm),
+        _scannerService.scanSpecialAudioCategories(),
+      ]);
       _lastScanAt = DateTime.now();
+
+      final scanned = results[0] as List<MusicModel>;
+      final specialMap = results[1] as Map<String, List<MusicModel>>;
 
       final mapped = scanned.map((s) => s.copyWith(isFavorite: _favoriteIds.contains(s.id))).toList();
       final hasRealMapped = mapped.isNotEmpty && !mapped.every((s) => s.id.startsWith('sample_'));
@@ -320,6 +500,16 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
           }
         }
       }
+
+      _whatsappVoiceSongs = (specialMap['whatsappVoice'] ?? const [])
+          .map((s) => s.copyWith(isFavorite: _favoriteIds.contains(s.id)))
+          .toList();
+      _whatsappAudioSongs = (specialMap['whatsappAudio'] ?? const [])
+          .map((s) => s.copyWith(isFavorite: _favoriteIds.contains(s.id)))
+          .toList();
+      _recordingSongs = (specialMap['recordings'] ?? const [])
+          .map((s) => s.copyWith(isFavorite: _favoriteIds.contains(s.id)))
+          .toList();
     } catch (e) {
       debugPrint("Error scanning music: $e");
     } finally {
@@ -346,7 +536,7 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
     if (queue != null && queue.isNotEmpty) {
       _playlist = List.from(queue);
     } else if (_playlist.isEmpty) {
-      _playlist = List.from(_allSongs);
+      _playlist = List.from(_activeCategoryPool);
     }
 
     final foundIdx = _playlist.indexWhere((s) => s.id == song.id);
@@ -358,21 +548,36 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     try {
-      await _audioPlayer.stop();
       _position = Duration.zero;
       _duration = song.duration;
 
-      if (song.path.startsWith('http://') || song.path.startsWith('https://')) {
-        await _audioPlayer.play(UrlSource(song.path));
+      if (Platform.isAndroid) {
+        await _audioPlayer.stop();
+        _usingNativeEngine = true;
+        final started = await SystemControlsService().audioEnginePlay(song.path);
+        if (!started) {
+          // Fallback to AudioPlayers if native MediaPlayer failed to open URL/source
+          _usingNativeEngine = false;
+          if (song.path.startsWith('http://') || song.path.startsWith('https://')) {
+            await _audioPlayer.play(UrlSource(song.path));
+          } else {
+            await _audioPlayer.play(DeviceFileSource(song.path));
+          }
+        }
       } else {
-        await _audioPlayer.play(DeviceFileSource(song.path));
+        _usingNativeEngine = false;
+        await _audioPlayer.stop();
+        if (song.path.startsWith('http://') || song.path.startsWith('https://')) {
+          await _audioPlayer.play(UrlSource(song.path));
+        } else {
+          await _audioPlayer.play(DeviceFileSource(song.path));
+        }
       }
       _isPlaying = true;
       _syncMediaNotification(force: true);
     } catch (e) {
       debugPrint("Error playing song ${song.title}: $e");
     } finally {
-      // Guard against false trailing completion event from previous song
       Future.delayed(const Duration(milliseconds: 600), () {
         _isChangingTrack = false;
       });
@@ -382,19 +587,32 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> togglePlayPause() async {
     if (currentSong == null) {
-      if (_allSongs.isNotEmpty) {
-        await playSong(_allSongs.first);
+      if (_activeCategoryPool.isNotEmpty) {
+        await playSong(_activeCategoryPool.first);
       }
       return;
     }
 
     try {
-      if (_isPlaying) {
-        await _audioPlayer.pause();
-        _isPlaying = false;
+      if (_usingNativeEngine) {
+        if (_isPlaying) {
+          await SystemControlsService().audioEnginePause();
+          _isPlaying = false;
+        } else {
+          final resumed = await SystemControlsService().audioEngineResume();
+          if (!resumed && currentSong != null) {
+            await SystemControlsService().audioEnginePlay(currentSong!.path);
+          }
+          _isPlaying = true;
+        }
       } else {
-        await _audioPlayer.resume();
-        _isPlaying = true;
+        if (_isPlaying) {
+          await _audioPlayer.pause();
+          _isPlaying = false;
+        } else {
+          await _audioPlayer.resume();
+          _isPlaying = true;
+        }
       }
       _syncMediaNotification(force: true);
     } catch (e) {
@@ -407,7 +625,11 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
     if (_playlist.isEmpty) return;
 
     if (_loopMode == MusicLoopMode.off && autoTrigger && _currentIndex >= _playlist.length - 1) {
-      await _audioPlayer.stop();
+      if (_usingNativeEngine) {
+        await SystemControlsService().audioEngineStop();
+      } else {
+        await _audioPlayer.stop();
+      }
       _isPlaying = false;
       _syncMediaNotification(force: true);
       notifyListeners();
@@ -432,7 +654,6 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> playPrevious() async {
     if (_playlist.isEmpty) return;
 
-    // If more than 3 seconds in, restart current song
     if (_position.inSeconds > 3) {
       await seekTo(Duration.zero);
       return;
@@ -445,7 +666,11 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> seekTo(Duration targetPosition) async {
     try {
-      await _audioPlayer.seek(targetPosition);
+      if (_usingNativeEngine) {
+        await SystemControlsService().audioEngineSeek(targetPosition.inMilliseconds);
+      } else {
+        await _audioPlayer.seek(targetPosition);
+      }
       _position = targetPosition;
       _syncMediaNotification(force: true);
       notifyListeners();
@@ -480,6 +705,13 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  void setCategory(AudioCategory category) {
+    if (_selectedCategory == category) return;
+    _selectedCategory = category;
+    _selectedFolder = null;
+    notifyListeners();
+  }
+
   void setSearchQuery(String query) {
     _searchQuery = query;
     notifyListeners();
@@ -493,6 +725,179 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
   void setSortOption(int option) {
     _sortOption = option;
     notifyListeners();
+  }
+
+  // Real Android Equalizer Control Methods
+  void _applyEqualizerPayload(Map<String, dynamic> info) {
+    if (info.isEmpty) return;
+    _eqSupported = info['supported'] as bool? ?? true;
+    _eqEnabled = info['enabled'] as bool? ?? _eqEnabled;
+    _eqPreset = info['preset'] as String? ?? _eqPreset;
+    _eqMinMb = (info['minMb'] as num?)?.toInt() ?? _eqMinMb;
+    _eqMaxMb = (info['maxMb'] as num?)?.toInt() ?? _eqMaxMb;
+    _bassStrength = (info['bassStrength'] as num?)?.toInt() ?? _bassStrength;
+    _loudnessGainMb = (info['loudnessGainMb'] as num?)?.toInt() ?? _loudnessGainMb;
+    _virtualizerStrength = (info['virtualizerStrength'] as num?)?.toInt() ?? _virtualizerStrength;
+
+    final rawPresets = info['presets'];
+    if (rawPresets is List && rawPresets.isNotEmpty) {
+      _eqPresets = rawPresets.map((e) => e.toString()).toList();
+    }
+
+    final rawBands = info['bands'];
+    if (rawBands is List) {
+      final parsed = <EqBandModel>[];
+      for (final item in rawBands) {
+        if (item is Map) {
+          parsed.add(
+            EqBandModel(
+              index: (item['index'] as num?)?.toInt() ?? parsed.length,
+              centerFreqHz: (item['centerFreqHz'] as num?)?.toInt() ?? 1000,
+              label: item['label'] as String? ?? '1kHz',
+              levelMb: (item['levelMb'] as num?)?.toInt() ?? 0,
+            ),
+          );
+        }
+      }
+      _eqBands = parsed;
+    }
+    notifyListeners();
+  }
+
+  Future<void> loadEqualizerInfo() async {
+    if (!Platform.isAndroid) return;
+    final info = await SystemControlsService().getEqualizerInfo();
+    _applyEqualizerPayload(info);
+  }
+
+  Future<void> setEqualizerEnabled(bool enabled) async {
+    _eqEnabled = enabled;
+    notifyListeners();
+    if (!Platform.isAndroid) return;
+    final info = await SystemControlsService().setEqualizerEnabled(enabled);
+    _applyEqualizerPayload(info);
+  }
+
+  Future<void> setBandLevel(int bandIndex, int levelMb) async {
+    if (bandIndex >= 0 && bandIndex < _eqBands.length) {
+      final updated = List<EqBandModel>.from(_eqBands);
+      updated[bandIndex] = updated[bandIndex].copyWith(levelMb: levelMb);
+      _eqBands = updated;
+      _eqPreset = 'Custom';
+      if (!_eqEnabled) _eqEnabled = true;
+      notifyListeners();
+    }
+    if (!Platform.isAndroid) return;
+    final info = await SystemControlsService().setEqualizerBandLevel(bandIndex, levelMb);
+    _applyEqualizerPayload(info);
+  }
+
+  Future<void> applyEqualizerPreset(String preset) async {
+    _eqPreset = preset;
+    if (preset != 'Normal' && !_eqEnabled) {
+      _eqEnabled = true;
+    }
+    notifyListeners();
+    if (!Platform.isAndroid) return;
+    final info = await SystemControlsService().applyEqualizerPreset(preset);
+    _applyEqualizerPayload(info);
+  }
+
+  Future<void> setBassStrength(int strength) async {
+    _bassStrength = strength.clamp(0, 1000);
+    if (_bassStrength > 0 && !_eqEnabled) _eqEnabled = true;
+    notifyListeners();
+    if (!Platform.isAndroid) return;
+    final info = await SystemControlsService().setBassBoostStrength(_bassStrength);
+    _applyEqualizerPayload(info);
+  }
+
+  Future<void> setLoudnessGain(int gainMb) async {
+    _loudnessGainMb = gainMb.clamp(0, 1500);
+    if (_loudnessGainMb > 0 && !_eqEnabled) _eqEnabled = true;
+    notifyListeners();
+    if (!Platform.isAndroid) return;
+    final info = await SystemControlsService().setLoudnessGain(_loudnessGainMb);
+    _applyEqualizerPayload(info);
+  }
+
+  Future<void> setVirtualizerStrength(int strength) async {
+    _virtualizerStrength = strength.clamp(0, 1000);
+    if (_virtualizerStrength > 0 && !_eqEnabled) _eqEnabled = true;
+    notifyListeners();
+    if (!Platform.isAndroid) return;
+    final info = await SystemControlsService().setVirtualizerStrength(_virtualizerStrength);
+    _applyEqualizerPayload(info);
+  }
+
+  Future<void> resetEqualizer() async {
+    if (!Platform.isAndroid) return;
+    final info = await SystemControlsService().resetEqualizer();
+    _applyEqualizerPayload(info);
+  }
+
+  // Real Delete Audio Files (Single & Multi-Select)
+  Future<Map<String, dynamic>> deleteSongs(List<MusicModel> targets) async {
+    final localTargets = targets.where((s) => !s.path.startsWith('http')).toList();
+    if (localTargets.isEmpty) {
+      return {
+        'success': false,
+        'deletedPaths': <String>[],
+        'failedPaths': targets.map((e) => e.path).toList(),
+        'cancelled': false,
+      };
+    }
+
+    final result = await SystemControlsService().deleteMediaFiles(
+      paths: localTargets.map((s) => s.path).toList(),
+      mediaType: 'audio',
+    );
+
+    final deletedSet = ((result['deletedPaths'] as List<dynamic>?) ?? const [])
+        .map((e) => e.toString())
+        .toSet();
+
+    if (deletedSet.isNotEmpty) {
+      final activeSong = currentSong;
+      if (activeSong != null && deletedSet.contains(activeSong.path)) {
+        if (_usingNativeEngine) {
+          await SystemControlsService().audioEngineStop();
+        } else {
+          await _audioPlayer.stop();
+        }
+        _isPlaying = false;
+        _position = Duration.zero;
+        _duration = Duration.zero;
+        _currentIndex = -1;
+        _lastNotifiedSongId = null;
+        await SystemControlsService().clearMediaNotification();
+      }
+
+      _allSongs.removeWhere((s) => deletedSet.contains(s.path));
+      _whatsappVoiceSongs.removeWhere((s) => deletedSet.contains(s.path));
+      _whatsappAudioSongs.removeWhere((s) => deletedSet.contains(s.path));
+      _recordingSongs.removeWhere((s) => deletedSet.contains(s.path));
+
+      final survivingCurrentId = currentSong?.id;
+      _playlist.removeWhere((s) => deletedSet.contains(s.path));
+      if (survivingCurrentId != null) {
+        _currentIndex = _playlist.indexWhere((s) => s.id == survivingCurrentId);
+      }
+
+      if (_selectedFolder != null && !folders.contains(_selectedFolder)) {
+        _selectedFolder = null;
+      }
+
+      await _scannerService.updateAllCaches(
+        allMusic: _allSongs,
+        whatsappVoice: _whatsappVoiceSongs,
+        whatsappAudio: _whatsappAudioSongs,
+        recordings: _recordingSongs,
+      );
+      notifyListeners();
+    }
+
+    return result;
   }
 
   Future<void> _loadFavorites() async {
@@ -515,6 +920,10 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _permissionSub?.cancel();
     SystemControlsService().setAudioLibraryChangedHandler(null);
+    SystemControlsService().setAudioEngineStateHandler(null);
+    if (_usingNativeEngine) {
+      SystemControlsService().audioEngineStop();
+    }
     _audioPlayer.dispose();
     super.dispose();
   }
