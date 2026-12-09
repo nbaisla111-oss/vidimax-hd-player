@@ -94,10 +94,13 @@ jobs:
 
       - name: 🔍 Audit Merged AndroidManifest.xml (AD_ID & Foreground Services)
         run: |
-          MERGED_MANIFEST=$(find flutter_vidimax_player/build -path "*merged_manifest*release*AndroidManifest.xml" | head -n 1)
+          MERGED_MANIFEST=$(find flutter_vidimax_player/build/app/intermediates/merged_manifest -type f -name "AndroidManifest.xml" | grep -i "release" | head -n 1)
+          if [ -z "$MERGED_MANIFEST" ] || [ ! -f "$MERGED_MANIFEST" ]; then
+            MERGED_MANIFEST=$(find flutter_vidimax_player/build/app -type f -path "*merged_manifest*release*AndroidManifest.xml" | head -n 1)
+          fi
           if [ -z "$MERGED_MANIFEST" ] || [ ! -f "$MERGED_MANIFEST" ]; then
             echo "::error::Merged release AndroidManifest.xml not found!"
-            find flutter_vidimax_player/build -name "AndroidManifest.xml" || true
+            find flutter_vidimax_player/build/app -name "AndroidManifest.xml" || true
             exit 1
           fi
           echo "Found merged manifest: $MERGED_MANIFEST"
