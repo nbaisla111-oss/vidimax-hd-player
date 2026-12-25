@@ -1,4 +1,4 @@
-name: Build Signed Release AAB - Rox Player
+name: Build Signed Release APK - Rox Player
 
 on:
   push:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    name: Build & Export Signed Release AAB
+    name: Build & Export Signed Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -71,26 +71,40 @@ jobs:
           flutter clean
           flutter pub get
 
-      - name: 🔨 Build Signed Android App Bundle (AAB)
+      - name: 🔨 Build Signed Android APK
         run: |
           cd flutter_vidimax_player
-          flutter build appbundle --release --no-tree-shake-icons
+          flutter build apk --release --no-tree-shake-icons
 
-      - name: ✅ Verify Release AAB Signature
+      - name: ✅ Verify Release APK Signature
         run: |
-          AAB_FILE=$(ls -1 flutter_vidimax_player/build/app/outputs/bundle/release/*.aab | head -n 1)
-          if [ ! -f "$AAB_FILE" ]; then
-            echo "::error::Release AAB file not found!"
+          APK_FILE=$(ls -1 flutter_vidimax_player/build/app/outputs/flutter-apk/app-release.apk | head -n 1)
+          if [ ! -f "$APK_FILE" ]; then
+            APK_FILE=$(ls -1 flutter_vidimax_player/build/app/outputs/flutter-apk/*.apk | head -n 1)
+          fi
+          if [ ! -f "$APK_FILE" ]; then
+            echo "::error::Release APK file not found!"
             exit 1
           fi
-          echo "Verifying AAB: $AAB_FILE"
-          SIGNER_INFO=$(jarsigner -verify -verbose -certs "$AAB_FILE")
-          echo "$SIGNER_INFO" | grep -E "jar verified|>>> Signer|X\.509" | head -n 15 || true
-          if echo "$SIGNER_INFO" | grep -qi "Android Debug"; then
-            echo "::error::AAB is still signed with Android Debug key!"
-            exit 1
+          echo "Verifying APK: $APK_FILE"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            SIGNER_INFO=$("$APKSIGNER" verify --print-certs "$APK_FILE")
+            echo "$SIGNER_INFO" | head -n 20
+            if echo "$SIGNER_INFO" | grep -qi "Android Debug"; then
+              echo "::error::APK is still signed with Android Debug key!"
+              exit 1
+            fi
+          else
+            SIGNER_INFO=$(jarsigner -verify -verbose -certs "$APK_FILE")
+            echo "$SIGNER_INFO" | grep -E "jar verified|>>> Signer|X\.509" | head -n 15 || true
+            if echo "$SIGNER_INFO" | grep -qi "Android Debug"; then
+              echo "::error::APK is still signed with Android Debug key!"
+              exit 1
+            fi
           fi
-          echo "✅ Verified: AAB is signed with Release Upload Keystore!"
+          ls -lh "$APK_FILE"
+          echo "✅ Verified: APK is signed with Release Upload Keystore!"
 
       - name: 🔍 Audit Merged AndroidManifest.xml (AD_ID & Foreground Services)
         run: |
@@ -146,16 +160,16 @@ jobs:
           rm -f flutter_vidimax_player/android/app/upload-keystore.jks
           rm -f flutter_vidimax_player/android/key.properties
 
-      - name: 🚀 Upload Signed AAB Artifact
+      - name: 🚀 Upload Signed APK Artifact
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Rox-Player-Release-AAB
-          path: flutter_vidimax_player/build/app/outputs/bundle/release/*.aab
+          name: Rox-Player-Release-APK
+          path: flutter_vidimax_player/build/app/outputs/flutter-apk/*.apk
           retention-days: 30
 
       - name: 📋 Summary of Output
         if: always()
         run: |
-          echo "### 🎉 Signed Android App Bundle (.aab) Build Completed!" >> $GITHUB_STEP_SUMMARY
-          echo "Download **Rox-Player-Release-AAB** from the Artifacts section to upload to Google Play Console." >> $GITHUB_STEP_SUMMARY
+          echo "### 🎉 Signed Android APK Build Completed!" >> $GITHUB_STEP_SUMMARY
+          echo "Download **Rox-Player-Release-APK** from the Artifacts section to install and test on your device." >> $GITHUB_STEP_SUMMARY

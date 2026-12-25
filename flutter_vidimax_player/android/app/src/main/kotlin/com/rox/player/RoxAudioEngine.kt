@@ -144,14 +144,15 @@ class RoxAudioEngine(
             val mp = mediaPlayer
             if (mp != null && isPrepared && isPlayingState) {
                 emitPlaybackState(completed = false)
-                mainHandler.postDelayed(this, 250L)
+                mainHandler.postDelayed(this, 500L)
             }
         }
     }
 
     init {
         loadSavedBands()
-        ensureSessionAndProbeEffects()
+        // Hardware audio effects are attached lazily on first play or Equalizer open
+        // so app startup never blocks the UI thread on older/One UI audio HALs.
     }
 
     private fun loadSavedBands() {
@@ -764,7 +765,7 @@ class RoxAudioEngine(
 
     private fun startProgressLoop() {
         mainHandler.removeCallbacks(progressRunnable)
-        mainHandler.postDelayed(progressRunnable, 250L)
+        mainHandler.postDelayed(progressRunnable, 500L)
     }
 
     private fun stopProgressLoop() {

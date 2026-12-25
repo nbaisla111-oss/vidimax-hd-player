@@ -64,7 +64,7 @@ class MainActivity : FlutterActivity() {
     private var isVideoPlaying = false
     private var lastAspectWidth = 16
     private var lastAspectHeight = 9
-    private val mediaWorker = Executors.newCachedThreadPool()
+    private val mediaWorker = Executors.newFixedThreadPool(3)
 
     private var pendingDeleteResult: MethodChannel.Result? = null
     private var pendingDeleteAlreadyDeleted = ArrayList<String>()
@@ -1179,12 +1179,14 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun normalizeMediaPathKey(rawPath: String): String {
-        val resolved = try {
-            File(rawPath).canonicalPath
-        } catch (_: Exception) {
-            rawPath
+        var normalized = rawPath.replace('\\', '/').trim()
+        // Collapse repeated slashes and trailing slash without blocking disk syscalls
+        while (normalized.contains("//")) {
+            normalized = normalized.replace("//", "/")
         }
-        var normalized = resolved.replace('\\', '/').trim()
+        if (normalized.length > 1 && normalized.endsWith("/")) {
+            normalized = normalized.dropLast(1)
+        }
         val prefixes = listOf(
             "/sdcard/",
             "/mnt/sdcard/",
@@ -1307,11 +1309,11 @@ class MainActivity : FlutterActivity() {
                     val filePath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
                     if (filePath.isNullOrBlank()) continue
 
-                    val fileObj = File(filePath)
-                    if (!fileObj.exists()) continue
-
                     val canonicalKey = normalizeMediaPathKey(filePath)
                     if (!seenCanonicalPaths.add(canonicalKey)) continue
+
+                    val fileObj = File(filePath)
+                    if (!fileObj.exists()) continue
 
                     val fileName = (if (nameIdx >= 0) cursor.getString(nameIdx) else null)
                         ?.takeIf { it.isNotBlank() } ?: fileObj.name
@@ -1496,6 +1498,8 @@ class MainActivity : FlutterActivity() {
         val seenWaAudioSigs = HashSet<String>()
         val seenRecPaths = HashSet<String>()
         val seenRecSigs = HashSet<String>()
+        var fallbackRetrieverCount = 0
+        val MAX_SPECIAL_RETRIEVER_PROBES = 36
 
         fun extractAudioEntry(
             file: File,
@@ -1521,21 +1525,24 @@ class MainActivity : FlutterActivity() {
             var album = ""
             var title = ""
 
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(file.absolutePath)
-                durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    ?.toLongOrNull() ?: 0L
-                if (!isVoiceNote) {
-                    artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: ""
-                    album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM) ?: ""
-                    title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: ""
-                }
-            } catch (_: Exception) {
-            } finally {
+            if (durMs <= 0L && fallbackRetrieverCount < MAX_SPECIAL_RETRIEVER_PROBES) {
+                fallbackRetrieverCount++
+                val retriever = MediaMetadataRetriever()
                 try {
-                    retriever.release()
+                    retriever.setDataSource(file.absolutePath)
+                    durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L
+                    if (!isVoiceNote) {
+                        artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: ""
+                        album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM) ?: ""
+                        title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: ""
+                    }
                 } catch (_: Exception) {
+                } finally {
+                    try {
+                        retriever.release()
+                    } catch (_: Exception) {
+                    }
                 }
             }
 
@@ -1763,7 +1770,8 @@ class MainActivity : FlutterActivity() {
                     var album = if (albumIdx >= 0) (cursor.getString(albumIdx) ?: "") else ""
                     var title = if (titleIdx >= 0) (cursor.getString(titleIdx) ?: "") else ""
 
-                    if (durMs <= 0L) {
+                    if (durMs <= 0L && fallbackRetrieverCount < MAX_SPECIAL_RETRIEVER_PROBES) {
+                        fallbackRetrieverCount++
                         val retriever = MediaMetadataRetriever()
                         try {
                             retriever.setDataSource(filePath)

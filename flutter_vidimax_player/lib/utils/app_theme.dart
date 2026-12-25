@@ -2,28 +2,28 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 class AppTheme {
-  // Brand Color Palette - Rox Player (Sleek Monochrome Black & White)
+  // Brand Color Palette - Rox Player (Crisp High-Contrast Obsidian & White)
   static const Color primaryWhite = Color(0xFFFFFFFF);
-  static const Color primaryBlack = Color(0xFF09090B);
+  static const Color primaryBlack = Color(0xFF0F172A);
   static const Color accentEmerald = Color(0xFF10B981);
 
-  // Dark Theme Colors (Pure Neutral Black & Charcoal - Zero Blue Tint)
-  static const Color backgroundDark = Color(0xFF09090B);
-  static const Color surfaceDark = Color(0xFF121215);
-  static const Color cardDark = Color(0xFF1A1A1E);
-  static const Color borderDark = Color(0xFF2E2E34);
-  static const Color textPrimaryDark = Color(0xFFFFFFFF);
-  static const Color textSecondaryDark = Color(0xFFE4E4E7);
-  static const Color textMutedDark = Color(0xFFA1A1AA);
+  // Dark Theme Colors (Rich Layered Obsidian & High-Contrast Typography)
+  static const Color backgroundDark = Color(0xFF0A0C10);
+  static const Color surfaceDark = Color(0xFF12161F);
+  static const Color cardDark = Color(0xFF1A202C);
+  static const Color borderDark = Color(0xFF333D4E);
+  static const Color textPrimaryDark = Color(0xFFF8FAFC);
+  static const Color textSecondaryDark = Color(0xFFE2E8F0);
+  static const Color textMutedDark = Color(0xFFB4BFCE);
 
-  // Light Theme Colors (Pure Crisp White & High-Contrast Black Text)
-  static const Color backgroundLight = Color(0xFFF4F4F5);
+  // Light Theme Colors (Crisp Cool Gallery Base with Sharp Ink Contrast)
+  static const Color backgroundLight = Color(0xFFEEF2F6);
   static const Color surfaceLight = Color(0xFFFFFFFF);
   static const Color cardLight = Color(0xFFFFFFFF);
-  static const Color borderLight = Color(0xFFD4D4D8);
-  static const Color textPrimaryLight = Color(0xFF09090B);
-  static const Color textSecondaryLight = Color(0xFF18181B);
-  static const Color textMutedLight = Color(0xFF52525B);
+  static const Color borderLight = Color(0xFFCBD5E1);
+  static const Color textPrimaryLight = Color(0xFF0F172A);
+  static const Color textSecondaryLight = Color(0xFF1E293B);
+  static const Color textMutedLight = Color(0xFF475569);
 
   // Adaptive Theme Helpers
   static bool isDark(BuildContext context) =>
@@ -128,7 +128,8 @@ class AppTheme {
       ),
       cardTheme: CardTheme(
         color: cardDark,
-        elevation: 0,
+        elevation: 2,
+        shadowColor: Colors.black.withOpacity(0.45),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
           side: const BorderSide(color: borderDark, width: 1),
@@ -223,7 +224,8 @@ class AppTheme {
       ),
       cardTheme: CardTheme(
         color: cardLight,
-        elevation: 0,
+        elevation: 2,
+        shadowColor: const Color(0xFF0F172A).withOpacity(0.08),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
           side: const BorderSide(color: borderLight, width: 1),

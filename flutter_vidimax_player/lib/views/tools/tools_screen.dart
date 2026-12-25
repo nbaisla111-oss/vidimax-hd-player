@@ -73,15 +73,15 @@ class _ToolsScreenState extends State<ToolsScreen> with SingleTickerProviderStat
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
               gradient: const LinearGradient(
-                colors: [Color(0xFF27272A), Color(0xFF09090B)],
+                colors: [Color(0xFF283244), Color(0xFF0F172A)],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               ),
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: Colors.white12),
+              border: Border.all(color: Colors.white.withOpacity(0.16)),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withOpacity(0.28),
+                  color: const Color(0xFF0F172A).withOpacity(0.32),
                   blurRadius: 20,
                   offset: const Offset(0, 8),
                 ),

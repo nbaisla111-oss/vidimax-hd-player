@@ -375,11 +375,14 @@ class _CustomVideoPlayerScreenState extends State<CustomVideoPlayerScreen> with 
       }
     }
 
-    if (val.isPlaying != _lastPipPlaying) {
+    final playingChanged = val.isPlaying != _lastPipPlaying;
+    if (playingChanged) {
       _syncPipPlayerState(active: true);
     }
 
-    setState(() {});
+    if (_showControls || playingChanged || val.isBuffering) {
+      setState(() {});
+    }
   }
 
   bool _hasAvailableNext() => _currentIndex < _playlist.length - 1;

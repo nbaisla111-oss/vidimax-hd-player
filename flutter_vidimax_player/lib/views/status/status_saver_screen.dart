@@ -569,6 +569,8 @@ class _StatusSaverScreenState extends State<StatusSaverScreen> {
             else
               Image.file(
                 File(status.path),
+                cacheWidth: 420,
+                gaplessPlayback: true,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => Container(
                   color: AppTheme.surface(context),

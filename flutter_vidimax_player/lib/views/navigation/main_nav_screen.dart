@@ -19,6 +19,7 @@ class MainNavScreen extends StatefulWidget {
 
 class _MainNavScreenState extends State<MainNavScreen> {
   int _currentIndex = 0;
+  final Set<int> _visitedTabs = {0};
 
   final List<Widget> _screens = const [
     HomeScreen(),
@@ -29,7 +30,10 @@ class _MainNavScreenState extends State<MainNavScreen> {
   ];
 
   void _onTabSelected(int index) {
-    setState(() => _currentIndex = index);
+    setState(() {
+      _currentIndex = index;
+      _visitedTabs.add(index);
+    });
     if (index == 1) {
       Provider.of<MusicController>(context, listen: false).refreshIfNeeded();
     }
@@ -42,7 +46,10 @@ class _MainNavScreenState extends State<MainNavScreen> {
     return Scaffold(
       body: IndexedStack(
         index: _currentIndex,
-        children: _screens,
+        children: List.generate(
+          _screens.length,
+          (i) => _visitedTabs.contains(i) ? _screens[i] : const SizedBox.shrink(),
+        ),
       ),
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
@@ -52,20 +59,20 @@ class _MainNavScreenState extends State<MainNavScreen> {
 
           Container(
             decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF0B0B0E) : const Color(0xFFFFFFFF),
+              color: isDark ? AppTheme.surfaceDark : AppTheme.surfaceLight,
               border: Border(
                 top: BorderSide(
-                  color: isDark ? const Color(0xFF232329) : const Color(0xFFE4E4E7),
-                  width: 0.9,
+                  color: isDark ? AppTheme.borderDark : AppTheme.borderLight,
+                  width: 1.0,
                 ),
               ),
               boxShadow: [
                 BoxShadow(
                   color: isDark
-                      ? Colors.black.withOpacity(0.55)
-                      : Colors.black.withOpacity(0.06),
-                  blurRadius: 16,
-                  offset: const Offset(0, -3),
+                      ? Colors.black.withOpacity(0.6)
+                      : const Color(0xFF0F172A).withOpacity(0.09),
+                  blurRadius: 18,
+                  offset: const Offset(0, -4),
                 ),
               ],
             ),
@@ -94,10 +101,10 @@ class _MainNavScreenState extends State<MainNavScreen> {
     final isSelected = _currentIndex == index;
     final isDark = AppTheme.isDark(context);
 
-    final activeColor = isDark ? Colors.white : const Color(0xFF09090B);
-    final inactiveColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF52525B);
+    final activeColor = isDark ? AppTheme.textPrimaryDark : AppTheme.primaryBlack;
+    final inactiveColor = isDark ? AppTheme.textMutedDark : AppTheme.textMutedLight;
     final pillBg = isSelected
-        ? (isDark ? Colors.white.withOpacity(0.16) : const Color(0xFF09090B).withOpacity(0.10))
+        ? (isDark ? Colors.white.withOpacity(0.18) : AppTheme.primaryBlack.withOpacity(0.11))
         : Colors.transparent;
 
     return Expanded(
@@ -151,10 +158,10 @@ class _MainNavScreenState extends State<MainNavScreen> {
     final isSelected = _currentIndex == index;
     final isDark = AppTheme.isDark(context);
 
-    final activeColor = isDark ? Colors.white : const Color(0xFF09090B);
-    final inactiveColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF52525B);
+    final activeColor = isDark ? AppTheme.textPrimaryDark : AppTheme.primaryBlack;
+    final inactiveColor = isDark ? AppTheme.textMutedDark : AppTheme.textMutedLight;
     final pillBg = isSelected
-        ? (isDark ? Colors.white.withOpacity(0.16) : const Color(0xFF09090B).withOpacity(0.10))
+        ? (isDark ? Colors.white.withOpacity(0.18) : AppTheme.primaryBlack.withOpacity(0.11))
         : Colors.transparent;
 
     final ringColor = isSelected
@@ -165,7 +172,7 @@ class _MainNavScreenState extends State<MainNavScreen> {
     return Expanded(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => setState(() => _currentIndex = index),
+        onTap: () => _onTabSelected(index),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Column(

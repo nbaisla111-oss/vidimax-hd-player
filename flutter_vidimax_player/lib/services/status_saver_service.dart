@@ -57,11 +57,11 @@ class StatusSaverService {
   }
 
   String _canonicalPathKey(String rawPath) {
-    String resolved = rawPath;
-    try {
-      resolved = File(rawPath).resolveSymbolicLinksSync();
-    } catch (_) {}
-    return p.normalize(resolved).replaceAll('\\', '/').toLowerCase();
+    String normalized = p.normalize(rawPath).replaceAll('\\', '/').trim();
+    if (normalized.length > 1 && normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    return normalized.toLowerCase();
   }
 
   /// Scan status directory for photos and videos securely
@@ -79,8 +79,7 @@ class StatusSaverService {
 
           if (filterSource != null && filterSource != source) continue;
 
-          final entities = dir.listSync();
-          for (final entity in entities) {
+          await for (final entity in dir.list(followLinks: false)) {
             if (entity is File) {
               final filePath = entity.path;
               final canonicalKey = _canonicalPathKey(filePath);
@@ -102,7 +101,7 @@ class StatusSaverService {
               final isImage = ['.jpg', '.jpeg', '.png'].contains(ext);
 
               if (isVideo || isImage) {
-                final stat = entity.statSync();
+                final stat = await entity.stat();
 
                 // Filter out low-resolution thumbnail blur cache files
                 if (isImage && stat.size < 15 * 1024) {

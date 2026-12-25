@@ -23,11 +23,10 @@ class MusicScannerService {
   ];
 
   String _canonicalPathKey(String rawPath) {
-    String resolved = rawPath;
-    try {
-      resolved = File(rawPath).resolveSymbolicLinksSync();
-    } catch (_) {}
-    String normalized = p.normalize(resolved).replaceAll('\\', '/').trim();
+    String normalized = p.normalize(rawPath).replaceAll('\\', '/').trim();
+    if (normalized.length > 1 && normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
     final lower = normalized.toLowerCase();
     const prefixes = [
       '/sdcard/',
@@ -76,7 +75,7 @@ class MusicScannerService {
     return false;
   }
 
-  bool _hasNomediaAncestor(String filePath, Map<String, bool> cache) {
+  Future<bool> _hasNomediaAncestor(String filePath, Map<String, bool> cache) async {
     String current = p.dirname(filePath);
     for (int depth = 0; depth < 10; depth++) {
       final lowerDir = current.toLowerCase();
@@ -92,7 +91,7 @@ class MusicScannerService {
       } else {
         bool hasNomedia = false;
         try {
-          hasNomedia = File(p.join(current, '.nomedia')).existsSync();
+          hasNomedia = await File(p.join(current, '.nomedia')).exists();
         } catch (_) {}
         cache[current] = hasNomedia;
         if (hasNomedia) return true;
@@ -118,12 +117,12 @@ class MusicScannerService {
           final path = item['path'] as String? ?? '';
           if (path.isEmpty || path.startsWith('http')) continue;
           if (_isExcludedAudioPath(path)) continue;
-          if (!File(path).existsSync()) continue;
           final canonical = _canonicalPathKey(path);
           if (!seenCanonical.add(canonical)) continue;
           final size = (item['size'] as num?)?.toInt() ?? 0;
           final sig = '${p.basename(path).toLowerCase()}_$size';
           if (!seenSigs.add(sig)) continue;
+          if (!await File(path).exists()) continue;
           list.add(
             MusicModel(
               id: item['id'] ?? canonical.hashCode.toString(),
@@ -241,7 +240,7 @@ class MusicScannerService {
               final ext = p.extension(entity.path).toLowerCase();
               if (!supportedAudioExtensions.contains(ext)) continue;
               if (_isExcludedAudioPath(entity.path)) continue;
-              if (_hasNomediaAncestor(entity.path, nomediaCache)) continue;
+              if (await _hasNomediaAncestor(entity.path, nomediaCache)) continue;
 
               final canonicalKey = _canonicalPathKey(entity.path);
               if (seenCanonicalPaths.contains(canonicalKey)) continue;
@@ -333,16 +332,16 @@ class MusicScannerService {
 
   static const String _specialCacheKey = 'rox_cached_special_audio_v1';
 
-  List<MusicModel> _parseSpecialList(List<dynamic> rawList) {
+  Future<List<MusicModel>> _parseSpecialList(List<dynamic> rawList, {bool verifyExists = false}) async {
     final list = <MusicModel>[];
     final seen = <String>{};
     for (final item in rawList) {
       if (item is! Map) continue;
       final path = item['path'] as String? ?? '';
       if (path.isEmpty) continue;
-      if (!File(path).existsSync()) continue;
       final canonical = _canonicalPathKey(path);
       if (!seen.add(canonical)) continue;
+      if (verifyExists && !await File(path).exists()) continue;
       final folder = (item['folder'] as String?)?.trim();
       final safeFolder = (folder != null && folder.isNotEmpty) ? folder : 'Audio';
       final rawTitle = (item['title'] as String?)?.trim() ?? '';
@@ -383,9 +382,9 @@ class MusicScannerService {
       final decoded = jsonDecode(jsonStr);
       if (decoded is! Map) return {};
       return {
-        'whatsappVoice': _parseSpecialList((decoded['whatsappVoice'] as List<dynamic>?) ?? const []),
-        'whatsappAudio': _parseSpecialList((decoded['whatsappAudio'] as List<dynamic>?) ?? const []),
-        'recordings': _parseSpecialList((decoded['recordings'] as List<dynamic>?) ?? const []),
+        'whatsappVoice': await _parseSpecialList((decoded['whatsappVoice'] as List<dynamic>?) ?? const [], verifyExists: true),
+        'whatsappAudio': await _parseSpecialList((decoded['whatsappAudio'] as List<dynamic>?) ?? const [], verifyExists: true),
+        'recordings': await _parseSpecialList((decoded['recordings'] as List<dynamic>?) ?? const [], verifyExists: true),
       };
     } catch (_) {
       return {};
@@ -433,9 +432,9 @@ class MusicScannerService {
 
     final raw = await SystemControlsService().querySpecialAudioCategories();
     final result = <String, List<MusicModel>>{
-      'whatsappVoice': _parseSpecialList(raw['whatsappVoice'] ?? const []),
-      'whatsappAudio': _parseSpecialList(raw['whatsappAudio'] ?? const []),
-      'recordings': _parseSpecialList(raw['recordings'] ?? const []),
+      'whatsappVoice': await _parseSpecialList(raw['whatsappVoice'] ?? const [], verifyExists: false),
+      'whatsappAudio': await _parseSpecialList(raw['whatsappAudio'] ?? const [], verifyExists: false),
+      'recordings': await _parseSpecialList(raw['recordings'] ?? const [], verifyExists: false),
     };
     await _saveSpecialCategoriesToCache(result);
     return result;

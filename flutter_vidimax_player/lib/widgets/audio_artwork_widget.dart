@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,10 +23,54 @@ class AudioArtworkWidget extends StatefulWidget {
     this.isPlaying = false,
   });
 
-  static final Map<String, Uint8List> _cache = {};
+  static const int _maxCacheEntries = 150;
+  static const int _maxConcurrentLoads = 2;
+  static final LinkedHashMap<String, Uint8List> _cache = LinkedHashMap();
   static final Set<String> _noArtCache = {};
   static final Map<String, Future<Uint8List?>> _pendingFutures = {};
+  static final Queue<Completer<void>> _waiters = Queue();
+  static int _activeLoads = 0;
   static const MethodChannel _channel = MethodChannel('com.rox.player/system_controls');
+
+  static Uint8List? _getCached(String path) {
+    final hit = _cache.remove(path);
+    if (hit != null) {
+      _cache[path] = hit;
+    }
+    return hit;
+  }
+
+  static void _putCached(String path, Uint8List bytes) {
+    _cache.remove(path);
+    _cache[path] = bytes;
+    while (_cache.length > _maxCacheEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+  }
+
+  static Future<void> _acquireSlot() async {
+    if (_activeLoads < _maxConcurrentLoads) {
+      _activeLoads++;
+      return;
+    }
+    final completer = Completer<void>();
+    _waiters.add(completer);
+    await completer.future;
+  }
+
+  static void _releaseSlot() {
+    if (_waiters.isNotEmpty) {
+      final next = _waiters.removeFirst();
+      next.complete();
+    } else {
+      _activeLoads = (_activeLoads - 1).clamp(0, _maxConcurrentLoads);
+    }
+  }
+
+  static void clearCache() {
+    _cache.clear();
+    _noArtCache.clear();
+  }
 
   @override
   State<AudioArtworkWidget> createState() => _AudioArtworkWidgetState();
@@ -43,7 +89,7 @@ class _AudioArtworkWidgetState extends State<AudioArtworkWidget> {
   void didUpdateWidget(covariant AudioArtworkWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.audioPath != widget.audioPath) {
-      _bytes = AudioArtworkWidget._cache[widget.audioPath];
+      _bytes = AudioArtworkWidget._getCached(widget.audioPath);
       _loadArtwork();
     }
   }
@@ -54,9 +100,10 @@ class _AudioArtworkWidgetState extends State<AudioArtworkWidget> {
       return;
     }
 
-    if (AudioArtworkWidget._cache.containsKey(path)) {
+    final cached = AudioArtworkWidget._getCached(path);
+    if (cached != null) {
       if (mounted) {
-        setState(() => _bytes = AudioArtworkWidget._cache[path]);
+        setState(() => _bytes = cached);
       }
       return;
     }
@@ -68,6 +115,7 @@ class _AudioArtworkWidgetState extends State<AudioArtworkWidget> {
     final future = AudioArtworkWidget._pendingFutures.putIfAbsent(
       path,
       () async {
+        await AudioArtworkWidget._acquireSlot();
         try {
           return await AudioArtworkWidget._channel.invokeMethod<Uint8List>(
             'getAudioArtwork',
@@ -75,6 +123,8 @@ class _AudioArtworkWidgetState extends State<AudioArtworkWidget> {
           );
         } catch (_) {
           return null;
+        } finally {
+          AudioArtworkWidget._releaseSlot();
         }
       },
     );
@@ -82,7 +132,7 @@ class _AudioArtworkWidgetState extends State<AudioArtworkWidget> {
     try {
       final data = await future;
       if (data != null && data.isNotEmpty) {
-        AudioArtworkWidget._cache[path] = data;
+        AudioArtworkWidget._putCached(path, data);
         if (mounted && widget.audioPath == path) {
           setState(() => _bytes = data);
         }
@@ -98,6 +148,7 @@ class _AudioArtworkWidgetState extends State<AudioArtworkWidget> {
   Widget build(BuildContext context) {
     final isDark = AppTheme.isDark(context);
     final radius = widget.borderRadius ?? BorderRadius.circular(10);
+    final decodeDim = (widget.size * 2.5).round().clamp(96, 512);
 
     Widget inner;
     if (_bytes != null) {
@@ -108,13 +159,14 @@ class _AudioArtworkWidgetState extends State<AudioArtworkWidget> {
             _bytes!,
             width: widget.size,
             height: widget.size,
+            cacheWidth: decodeDim,
             fit: BoxFit.cover,
             gaplessPlayback: true,
             errorBuilder: (_, __, ___) => _buildFallback(context, isDark),
           ),
           if (widget.isCurrent)
             Container(
-              color: Colors.black.withOpacity(0.42),
+              color: Colors.black.withOpacity(0.45),
               child: Center(
                 child: Icon(
                   widget.isPlaying ? Icons.equalizer_rounded : Icons.play_arrow_rounded,
@@ -156,7 +208,7 @@ class _AudioArtworkWidgetState extends State<AudioArtworkWidget> {
       decoration: BoxDecoration(
         color: widget.isCurrent
             ? AppTheme.accent(context)
-            : (isDark ? const Color(0xFF27272A) : const Color(0xFFE4E4E7)),
+            : (isDark ? const Color(0xFF232732) : const Color(0xFFE2E8F0)),
       ),
       child: Icon(
         widget.isCurrent

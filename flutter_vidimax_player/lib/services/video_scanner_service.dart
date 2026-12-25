@@ -18,12 +18,13 @@ class VideoScannerService {
 
   static const String _cacheKey = 'vidimax_cached_videos_v3';
 
+  Future<List<VideoModel>>? _inFlightScan;
+
   String _canonicalPathKey(String rawPath) {
-    String resolved = rawPath;
-    try {
-      resolved = File(rawPath).resolveSymbolicLinksSync();
-    } catch (_) {}
-    String normalized = p.normalize(resolved).replaceAll('\\', '/').trim();
+    String normalized = p.normalize(rawPath).replaceAll('\\', '/').trim();
+    if (normalized.length > 1 && normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
     final lower = normalized.toLowerCase();
     const prefixes = [
       '/sdcard/',
@@ -54,12 +55,12 @@ class VideoScannerService {
           final path = item['path'] as String? ?? '';
           final base = p.basename(path);
           if (path.isEmpty || base.startsWith('.') || base.startsWith('.trashed-')) continue;
-          if (!File(path).existsSync()) continue;
           final canonical = _canonicalPathKey(path);
           if (!seenCanonical.add(canonical)) continue;
           final sizeBytes = item['sizeBytes'] ?? 0;
           final sig = '${base.toLowerCase()}_$sizeBytes';
           if (!seenSigs.add(sig)) continue;
+          if (!await File(path).exists()) continue;
           list.add(
             VideoModel(
               id: item['id'] ?? canonical.hashCode.toString(),
@@ -103,8 +104,21 @@ class VideoScannerService {
     await _saveVideosToCache(videos);
   }
 
-  /// Scan storage directories for video files fast without blocking UI
-  Future<List<VideoModel>> scanDeviceVideos() async {
+  /// Scan storage directories for video files asynchronously without blocking UI
+  Future<List<VideoModel>> scanDeviceVideos() {
+    final existing = _inFlightScan;
+    if (existing != null) return existing;
+    final task = _runScanDeviceVideos();
+    _inFlightScan = task;
+    task.whenComplete(() {
+      if (identical(_inFlightScan, task)) {
+        _inFlightScan = null;
+      }
+    });
+    return task;
+  }
+
+  Future<List<VideoModel>> _runScanDeviceVideos() async {
     final List<VideoModel> videos = [];
     final Set<String> seenCanonicalPaths = {};
     final Set<String> seenSignatures = {};
@@ -132,21 +146,19 @@ class VideoScannerService {
     for (final dir in directDirs) {
       if (await dir.exists()) {
         try {
-          if (File(p.join(dir.path, '.nomedia')).existsSync()) continue;
-          final entries = dir.listSync(recursive: false, followLinks: false);
-          for (final entity in entries) {
+          if (await File(p.join(dir.path, '.nomedia')).exists()) continue;
+          await for (final entity in dir.list(recursive: false, followLinks: false)) {
             if (entity is File) {
-              _processFile(entity, seenCanonicalPaths, seenSignatures, videos);
+              await _processFile(entity, seenCanonicalPaths, seenSignatures, videos);
             } else if (entity is Directory) {
               final subName = p.basename(entity.path);
               // Skip hidden folders (.Statuses, .thumbnails, .trashed) and .nomedia dirs (WhatsApp Sent/Private)
               if (subName.startsWith('.')) continue;
-              if (File(p.join(entity.path, '.nomedia')).existsSync()) continue;
+              if (await File(p.join(entity.path, '.nomedia')).exists()) continue;
               try {
-                final subEntries = entity.listSync(recursive: false, followLinks: false);
-                for (final sub in subEntries) {
+                await for (final sub in entity.list(recursive: false, followLinks: false)) {
                   if (sub is File) {
-                    _processFile(sub, seenCanonicalPaths, seenSignatures, videos);
+                    await _processFile(sub, seenCanonicalPaths, seenSignatures, videos);
                   }
                 }
               } catch (_) {}
@@ -190,12 +202,12 @@ class VideoScannerService {
     return videos;
   }
 
-  void _processFile(
+  Future<void> _processFile(
     File file,
     Set<String> seenCanonicalPaths,
     Set<String> seenSignatures,
     List<VideoModel> videos,
-  ) {
+  ) async {
     final fileName = p.basename(file.path);
     if (fileName.startsWith('.') || fileName.startsWith('.trashed-')) return;
 
@@ -206,7 +218,7 @@ class VideoScannerService {
     if (seenCanonicalPaths.contains(canonicalKey)) return;
 
     try {
-      final stat = file.statSync();
+      final stat = await file.stat();
       if (stat.size <= 0) return;
 
       final sig = '${fileName.toLowerCase()}_${stat.size}';

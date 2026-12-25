@@ -42,7 +42,7 @@ class MiniMusicPlayer extends StatelessWidget {
         child: Container(
           decoration: BoxDecoration(
             color: AppTheme.isDark(context)
-                ? const Color(0xFF16161A)
+                ? AppTheme.cardDark
                 : AppTheme.surfaceLight,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
@@ -51,9 +51,10 @@ class MiniMusicPlayer extends StatelessWidget {
             ),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withOpacity(AppTheme.isDark(context) ? 0.5 : 0.12),
-                blurRadius: 16,
-                offset: const Offset(0, 4),
+                color: (AppTheme.isDark(context) ? Colors.black : const Color(0xFF0F172A))
+                    .withOpacity(AppTheme.isDark(context) ? 0.55 : 0.12),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
               ),
             ],
           ),

@@ -83,12 +83,12 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> with SingleTickerPr
           gradient: LinearGradient(
             colors: isDark
                 ? [
-                    const Color(0xFF18181B),
+                    AppTheme.surfaceDark,
                     AppTheme.backgroundDark,
-                    const Color(0xFF000000),
+                    const Color(0xFF06080B),
                   ]
                 : [
-                    const Color(0xFFE4E4E7),
+                    const Color(0xFFE2E8F0),
                     AppTheme.backgroundLight,
                     const Color(0xFFFFFFFF),
                   ],

@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 import 'package:path_provider/path_provider.dart';
 import '../../controllers/theme_controller.dart';
 import '../../utils/app_theme.dart';
+import '../../widgets/video_thumbnail_widget.dart';
+import '../../widgets/audio_artwork_widget.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -232,10 +234,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _clearCache() async {
+    VideoThumbnailWidget.clearCache();
+    AudioArtworkWidget.clearCache();
     final tempDir = await getTemporaryDirectory();
     if (await tempDir.exists()) {
       try {
-        tempDir.deleteSync(recursive: true);
+        await tempDir.delete(recursive: true);
       } catch (_) {}
     }
     setState(() => _cacheSize = '0 KB');

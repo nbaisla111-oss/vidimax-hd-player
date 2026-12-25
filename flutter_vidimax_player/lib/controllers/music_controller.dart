@@ -60,6 +60,16 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
   final Set<String> _favoriteIds = {};
   int _sortOption = 0; // 0: Date, 1: Name, 2: Duration, 3: Artist
 
+  // Memoized list caches so playback progress ticks never re-sort the full library
+  List<MusicModel> _cachedSongs = const [];
+  List<String> _cachedFolders = const [];
+  List<MusicModel> _cachedFavorites = const [];
+  bool _listsDirty = true;
+
+  void _invalidateListCaches() {
+    _listsDirty = true;
+  }
+
   // Real Android Hardware Equalizer State
   bool _eqSupported = true;
   bool _eqEnabled = false;
@@ -149,38 +159,38 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
     return null;
   }
 
-  List<String> get folders {
-    final Set<String> set = {};
-    for (final song in _activeCategoryPool) {
+  void _rebuildListCachesIfNeeded() {
+    if (!_listsDirty) return;
+    _listsDirty = false;
+
+    final pool = _activeCategoryPool;
+
+    // Folders
+    final Set<String> folderSet = {};
+    for (final song in pool) {
       if (song.folder.isNotEmpty) {
-        set.add(song.folder);
+        folderSet.add(song.folder);
       }
     }
-    return set.toList()..sort();
-  }
+    _cachedFolders = folderSet.toList()..sort();
 
-  List<MusicModel> get favoriteSongs {
-    final seen = <String>{};
-    final combined = <MusicModel>[];
-    for (final pool in [_allSongs, _whatsappAudioSongs, _whatsappVoiceSongs, _recordingSongs]) {
-      for (final s in pool) {
-        if (_favoriteIds.contains(s.id) && seen.add(s.id)) {
-          combined.add(s.copyWith(isFavorite: true));
+    // Favorites
+    final seenFav = <String>{};
+    final combinedFav = <MusicModel>[];
+    for (final p in [_allSongs, _whatsappAudioSongs, _whatsappVoiceSongs, _recordingSongs]) {
+      for (final s in p) {
+        if (_favoriteIds.contains(s.id) && seenFav.add(s.id)) {
+          combinedFav.add(s.copyWith(isFavorite: true));
         }
       }
     }
-    return combined;
-  }
+    _cachedFavorites = combinedFav;
 
-  List<MusicModel> get songs {
-    List<MusicModel> list = List.from(_activeCategoryPool);
-
-    // Apply folder filter
+    // Filtered & sorted songs
+    List<MusicModel> list = List.from(pool);
     if (_selectedFolder != null) {
       list = list.where((s) => s.folder == _selectedFolder).toList();
     }
-
-    // Apply search filter
     if (_searchQuery.trim().isNotEmpty) {
       final q = _searchQuery.toLowerCase().trim();
       list = list.where((s) {
@@ -190,25 +200,37 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
             s.folder.toLowerCase().contains(q);
       }).toList();
     }
-
-    // Apply sorting
     switch (_sortOption) {
-      case 1: // Name A-Z
+      case 1:
         list.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
         break;
-      case 2: // Duration (longest first)
+      case 2:
         list.sort((a, b) => b.duration.compareTo(a.duration));
         break;
-      case 3: // Artist
+      case 3:
         list.sort((a, b) => a.artist.toLowerCase().compareTo(b.artist.toLowerCase()));
         break;
-      case 0: // Date added (newest first)
+      case 0:
       default:
         list.sort((a, b) => b.dateAdded.compareTo(a.dateAdded));
         break;
     }
+    _cachedSongs = list.map((s) => s.copyWith(isFavorite: _favoriteIds.contains(s.id))).toList();
+  }
 
-    return list.map((s) => s.copyWith(isFavorite: _favoriteIds.contains(s.id))).toList();
+  List<String> get folders {
+    _rebuildListCachesIfNeeded();
+    return _cachedFolders;
+  }
+
+  List<MusicModel> get favoriteSongs {
+    _rebuildListCachesIfNeeded();
+    return _cachedFavorites;
+  }
+
+  List<MusicModel> get songs {
+    _rebuildListCachesIfNeeded();
+    return _cachedSongs;
   }
 
   bool _notificationPermRequested = false;
@@ -239,9 +261,8 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
     _initAudioListeners();
     await _loadFavorites();
 
-    if (Platform.isAndroid) {
-      unawaited(loadEqualizerInfo());
-    }
+    // Hardware Equalizer is loaded lazily when the user opens Equalizer or plays audio
+    // so cold app startup stays fast on older Android devices.
 
     // 1. Load cached tracks + special audio categories immediately (0ms UI display)
     final cached = await _scannerService.getCachedMusic();
@@ -261,6 +282,7 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
       if (_playlist.isEmpty) {
         _playlist = List.from(_allSongs);
       }
+      _invalidateListCaches();
       notifyListeners();
     }
 
@@ -272,7 +294,8 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
       hasPerm = await permService.hasAudioPermission();
     }
 
-    // 3. Perform complete MediaStore + directory + WhatsApp/Recordings scan
+    // 3. Slight stagger so Videos tab first frame renders cleanly before audio scan
+    await Future.delayed(const Duration(milliseconds: 350));
     await scanMusic(silent: _allSongs.isNotEmpty);
 
     // 4. Short delayed backup scan in case OS MediaStore finished indexing just after grant
@@ -510,6 +533,7 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
       _recordingSongs = (specialMap['recordings'] ?? const [])
           .map((s) => s.copyWith(isFavorite: _favoriteIds.contains(s.id)))
           .toList();
+      _invalidateListCaches();
     } catch (e) {
       debugPrint("Error scanning music: $e");
     } finally {
@@ -702,6 +726,7 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
       _favoriteIds.add(song.id);
     }
     await _saveFavorites();
+    _invalidateListCaches();
     notifyListeners();
   }
 
@@ -709,21 +734,25 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
     if (_selectedCategory == category) return;
     _selectedCategory = category;
     _selectedFolder = null;
+    _invalidateListCaches();
     notifyListeners();
   }
 
   void setSearchQuery(String query) {
     _searchQuery = query;
+    _invalidateListCaches();
     notifyListeners();
   }
 
   void setSelectedFolder(String? folder) {
     _selectedFolder = folder;
+    _invalidateListCaches();
     notifyListeners();
   }
 
   void setSortOption(int option) {
     _sortOption = option;
+    _invalidateListCaches();
     notifyListeners();
   }
 
@@ -884,8 +913,11 @@ class MusicController extends ChangeNotifier with WidgetsBindingObserver {
         _currentIndex = _playlist.indexWhere((s) => s.id == survivingCurrentId);
       }
 
+      _invalidateListCaches();
+
       if (_selectedFolder != null && !folders.contains(_selectedFolder)) {
         _selectedFolder = null;
+        _invalidateListCaches();
       }
 
       await _scannerService.updateAllCaches(
